@@ -98,10 +98,10 @@ def users(_: User = Depends(current_superadmin), c: Container = Depends(get_cont
         return None if v is None else (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
 
     with c.appdb.session() as ses:
-        rows = list(ses.scalars(select(User).order_by(User.username)))
+        rows = list(ses.scalars(select(User).order_by(User.id)))
     return {"users": [
-        {"username": u.username, "display_name": u.display_name, "role": u.role, "is_active": bool(u.is_active),
-         "last_login_at": iso(u.last_login_at), "last_logout_at": iso(u.last_logout_at)}
+        {"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role,
+         "is_active": bool(u.is_active), "last_login_at": iso(u.last_login_at), "last_logout_at": iso(u.last_logout_at)}
         for u in rows
     ]}
 

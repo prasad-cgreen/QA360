@@ -37,8 +37,9 @@ def login(body: LoginBody, request: Request, response: Response, c: Container = 
     try:
         user = c.auth.authenticate(body.username, body.password, portal="app")
     except ApiError as exc:
-        c.audit.record("login_failed", username=body.username.strip().lower(), status=exc.code, **ctx)
-        c.auth.record_failed_login(body.username, exc.code, ctx["ip"], ctx["user_agent"])
+        if exc.status < 500:  # a real credential/lockout failure — not a DB/tunnel outage (503)
+            c.audit.record("login_failed", username=body.username.strip().lower(), status=exc.code, **ctx)
+            c.auth.record_failed_login(body.username, exc.code, ctx["ip"], ctx["user_agent"])
         raise
     token = c.auth.create_session(user, ctx["ip"], ctx["user_agent"])
     response.set_cookie(

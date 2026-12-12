@@ -62,9 +62,9 @@ class AuthService:
     def authenticate(self, username: str, password: str, portal: str = "app") -> User:
         """Check the credentials, then that the account may use this sign-in door.
 
-        portal="app": the regular app. When external auth is enabled, the alias + password are verified
-        against the Customer360 users table and a local mirror account is provisioned; otherwise a local
-        Super Admin account is refused (it uses /superadmin/login).
+        portal="app": the regular app. When external auth is enabled, the employee code + password are
+        verified against the Customer360 users table and a local mirror account is provisioned; otherwise a
+        local Super Admin account is refused (it uses /superadmin/login).
         portal="superadmin": the Super Admin portal, always local accounts; every non-super-admin account is
         refused with the same message as a wrong password, so the portal reveals nothing about regular
         accounts. A correct password with the wrong door does not count towards the lockout.
@@ -106,13 +106,13 @@ class AuthService:
             return user
 
     def _authenticate_external(self, username: str, password: str) -> User:
-        """Verify alias + password against the Customer360 users table, then provision/refresh the local
-        mirror account. Lockout is tracked on the mirror row (created on first successful sign-in); brute
-        force is also limited by IP at the route. The password is never logged or stored."""
-        alias_input = (username or "").strip()
+        """Verify employee code + password against the Customer360 users table, then provision/refresh the
+        local mirror account. Lockout is tracked on the mirror row (created on first successful sign-in);
+        brute force is also limited by IP at the route. The password is never logged or stored."""
+        code_input = (username or "").strip()
         now = utcnow()
         with self.db.session() as ses:
-            existing = ses.scalar(select(User).where(User.username == alias_input.lower()))
+            existing = ses.scalar(select(User).where(User.username == code_input.lower()))
             existing_id = existing.id if existing else None
             if existing is not None:
                 locked = _aware(existing.locked_until)
@@ -123,7 +123,7 @@ class AuthService:
                                    retry_after=mins * 60)
 
         allowed = frozenset(self.s.external_auth_user_types)
-        identity = verify_c360_login(self.c360_reader, alias_input, password, allowed)  # type: ignore[arg-type]
+        identity = verify_c360_login(self.c360_reader, code_input, password, allowed)  # type: ignore[arg-type]
         if identity is None:
             if existing_id is not None:  # count the failure against the known mirror account
                 with self.db.session() as ses:
@@ -139,8 +139,9 @@ class AuthService:
 
     def _provision_external(self, identity: C360Identity, now: datetime) -> User:
         """Find-or-create the local c360_users mirror for a verified Customer360 auditor and mark it signed
-        in. The mirror owns sessions/audits; its password_hash is a sentinel that never verifies locally."""
-        username = identity.alias.strip().lower()
+        in. The mirror username is the employee code (what the auditor signs in with). The mirror owns
+        sessions/audits; its password_hash is a sentinel that never verifies locally."""
+        username = identity.employee_code.strip().lower()
         role = self.s.external_auth_role
         with self.db.session() as ses:
             user = ses.scalar(select(User).where(User.username == username))

@@ -1,6 +1,7 @@
 """QA360 API: FastAPI application factory."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import uuid
@@ -87,7 +88,21 @@ def create_app(settings: Settings | None = None, datasource: DataSource | None =
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         appdb = open_app_db(settings)
-        appdb.create_all()
+        # Tolerate a transient tunnel/DB outage at boot: don't let it crash the whole server (which would
+        # give the browser ECONNREFUSED/502). The c360_* tables already exist from earlier runs; any new
+        # migration simply re-applies on a later healthy boot. Retry briefly, then start in degraded mode.
+        for _attempt in range(8):
+            try:
+                appdb.create_all()
+                break
+            except Exception:
+                if _attempt == 7:
+                    log.warning("App DB not reachable at startup; starting in degraded mode "
+                                "(DB-backed endpoints will return 503 until the tunnel recovers)",
+                                exc_info=True)
+                    break
+                log.warning("App DB not reachable at startup (attempt %d/8); retrying in 3s", _attempt + 1)
+                await asyncio.sleep(3)
         appdb.warm()
         ds = datasource or build_datasource(settings)
         ds.start()

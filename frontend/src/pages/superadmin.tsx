@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { LoginHistoryPanel } from "@/components/audit-log/login-history";
+import { LoginHistoryFilters, LoginHistoryPanel, type Filters } from "@/components/audit-log/login-history";
 import { ActivityLog } from "@/pages/audit";
 import { StatusPanel } from "@/pages/status";
 import { SuperAdminAuthProvider, isPortalSessionEnded, useSuperAdminAuth } from "@/context/superadmin-auth";
@@ -179,6 +179,8 @@ function SuperAdminHome() {
     if (isPortalSessionEnded(me.error) || isPortalSessionEnded(status.error)) expired();
   }, [me.error, status.error, expired]);
   const [signingOut, setSigningOut] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState("logins");
+  const [loginDraft, setLoginDraft] = React.useState<Filters>({});
   if (state.status !== "authenticated") return null;
   const u = state.user;
 
@@ -192,7 +194,7 @@ function SuperAdminHome() {
   const s = status.data;
   const live = s?.status === "ok";
   const tab =
-    "rounded-full border-0 px-4 py-2 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm";
+    "gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-[oklch(0.47_0.2_290)] data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=active]:hover:text-white";
 
   return (
     <div className="min-h-dvh bg-muted/40">
@@ -240,43 +242,30 @@ function SuperAdminHome() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {/* --------------------------------------------------------------- hero -- */}
-        <section className="relative overflow-hidden rounded-2xl border bg-card p-5 shadow-sm sm:p-6">
-          <div
-            className="pointer-events-none absolute -right-16 -top-16 size-56 rounded-full bg-[oklch(0.6_0.18_290/0.15)] blur-3xl"
-            aria-hidden
-          />
-          <div
-            className="pointer-events-none absolute -bottom-20 left-1/3 size-56 rounded-full bg-[oklch(0.7_0.14_220/0.12)] blur-3xl"
-            aria-hidden
-          />
-          <div className="relative flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-xs font-semibold uppercase tracking-wider text-primary">Welcome back, {name}</p>
-              <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">User activity</h1>
-              <p className="max-w-2xl text-sm text-muted-foreground">
-                Every user's sign-ins, sign-outs, automatic logouts and actions, straight from the database. Read-only.
+      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+        <Tabs value={activeTab} onValueChange={setActiveTab}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList className="h-auto w-auto max-w-full gap-1 rounded-2xl border bg-card p-1.5 shadow-sm">
+              <TabsTrigger value="logins" className={tab}>
+                <LogIn /> Login / logout history
+              </TabsTrigger>
+              <TabsTrigger value="activity" className={tab}>
+                <ScrollText /> Activity log
+              </TabsTrigger>
+              <TabsTrigger value="status" className={tab}>
+                <Activity /> System status
+              </TabsTrigger>
+            </TabsList>
+            {activeTab === "logins" ? (
+              <LoginHistoryFilters draft={loginDraft} setDraft={setLoginDraft} />
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Times in IST · sessions end after 60 min of inactivity
               </p>
-            </div>
-            <p className="text-xs text-muted-foreground">Times shown in India time (IST) · sessions end after 60 min of inactivity</p>
+            )}
           </div>
-        </section>
-
-        <Tabs defaultValue="logins">
-          <TabsList className="w-auto max-w-full gap-1 rounded-full border bg-muted p-1">
-            <TabsTrigger value="logins" className={tab}>
-              <LogIn /> Login / logout history
-            </TabsTrigger>
-            <TabsTrigger value="activity" className={tab}>
-              <ScrollText /> Activity log
-            </TabsTrigger>
-            <TabsTrigger value="status" className={tab}>
-              <Activity /> System status
-            </TabsTrigger>
-          </TabsList>
           <TabsContent value="logins" className="mt-5">
-            <LoginHistoryPanel />
+            <LoginHistoryPanel draft={loginDraft} />
           </TabsContent>
           <TabsContent value="activity" className="mt-5">
             <ActivityLog />

@@ -87,7 +87,7 @@ class Settings(BaseSettings):
 
     # --- external authentication (Customer360 users table) ---------------------
     # When true, the MAIN app login authenticates auditors against the Customer360 users table
-    # (the read-only business DB, e.g. appcgreennewdb.users) by alias + bcrypt password, instead of
+    # (the read-only business DB, e.g. appcgreennewdb.users) by employee code + bcrypt password, instead of
     # local c360_users passwords. On first successful sign-in a local c360_users mirror row is created
     # to own the auditor's sessions and audits. The Super Admin portal ALWAYS uses local accounts.
     # Requires the read-only business connection (DATA_SOURCE=mysql); with DATA_SOURCE=mock it is

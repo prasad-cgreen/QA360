@@ -1,8 +1,8 @@
 """Authenticate QA auditors against the Customer360 users table (the read-only business DB,
 e.g. appcgreennewdb.users).
 
-The main app login verifies an auditor's alias + password against this production table using bcrypt
-(Laravel `$2y$` hashes), WITHOUT decrypting anything: the entered password is hashed and compared,
+The main app login verifies an auditor's employee code + password against this production table using
+bcrypt (Laravel `$2y$` hashes), WITHOUT decrypting anything: the entered password is hashed and compared,
 exactly like Laravel's `Hash::check()`. Only non-PII columns are read; the encrypted PII columns
 (email/mobile — Laravel AES-256-CBC ciphertext) are never touched. The read-only connection is used, so
 this never writes to the client database.
@@ -20,19 +20,21 @@ from typing import Any
 
 import bcrypt
 
+from app.core.errors import DataSourceUnavailable
+
 log = logging.getLogger(__name__)
 
 # A read-only SELECT against the business DB: (sql, params) -> rows. Satisfied by ReadOnlyDB.select.
 Reader = Callable[[str, Mapping[str, Any] | None], list[dict[str, Any]]]
 
-# A valid bcrypt hash of a random string. Compared against when the alias is unknown or has no password,
-# so the response time does not reveal whether an alias exists (defends against user enumeration).
+# A valid bcrypt hash of a random string. Compared against when the employee code is unknown or has no
+# password, so the response time does not reveal whether a code exists (defends against user enumeration).
 _DUMMY_HASH = bcrypt.hashpw(secrets.token_urlsafe(24).encode(), bcrypt.gensalt(rounds=12))
 
 # Only these columns are read. Deliberately excludes the encrypted PII columns (email, mobile_no, etc.).
 _LOOKUP_SQL = (
     "SELECT id, name, employee_code, alias, ozonetel_agent_id, password, user_type, "
-    "is_active, is_deleted FROM users WHERE alias = :alias LIMIT 1"
+    "is_active, is_deleted FROM users WHERE employee_code = :employee_code LIMIT 1"
 )
 
 # bcrypt (like PHP password_hash / Laravel) only uses the first 72 bytes of the password.
@@ -41,13 +43,16 @@ _BCRYPT_MAX_BYTES = 72
 
 @dataclass(frozen=True)
 class C360Identity:
-    """A verified Customer360 user who is allowed to sign in to QA360. No secrets."""
+    """A verified Customer360 user who is allowed to sign in to QA360. No secrets.
+
+    `employee_code` is the login identifier (what the auditor types); `alias` is kept for reference/display
+    only and may be absent."""
     external_id: int
-    alias: str
+    employee_code: str
     name: str
-    employee_code: str | None
     user_type: str
-    ozonetel_agent_id: str | None
+    alias: str | None = None
+    ozonetel_agent_id: str | None = None
 
 
 def _bcrypt_matches(password: str, stored_hash: bytes) -> bool:
@@ -58,20 +63,24 @@ def _bcrypt_matches(password: str, stored_hash: bytes) -> bool:
 
 
 def verify_c360_login(
-    reader: Reader, alias: str, password: str, allowed_types: frozenset[str]
+    reader: Reader, employee_code: str, password: str, allowed_types: frozenset[str]
 ) -> C360Identity | None:
-    """Return the identity when alias + password is valid AND the user may sign in; otherwise None.
+    """Return the identity when employee code + password is valid AND the user may sign in; otherwise None.
 
     Always performs exactly one bcrypt comparison (the real stored hash, or a dummy), so a failed login
-    takes the same time whether or not the alias exists. Never raises for a bad login; a lookup error is
-    logged and treated as "no such user".
+    takes the same time whether or not the employee code exists. Never raises for a bad login; a lookup
+    error is logged and treated as "no such user".
     """
-    alias = (alias or "").strip()
+    employee_code = (employee_code or "").strip()
     row: dict[str, Any] | None = None
-    if alias:
+    if employee_code:
         try:
-            rows = reader(_LOOKUP_SQL, {"alias": alias})
+            rows = reader(_LOOKUP_SQL, {"employee_code": employee_code})
             row = rows[0] if rows else None
+        except DataSourceUnavailable:
+            # The business DB / SSH tunnel is down. Surface a truthful 503 instead of silently
+            # becoming "no such user" (which would wrongly show as 401 wrong-password).
+            raise
         except Exception:
             log.exception("Customer360 auth: users lookup failed")
             row = None
@@ -91,9 +100,9 @@ def verify_c360_login(
 
     return C360Identity(
         external_id=int(row["id"]),
-        alias=row["alias"],
-        name=(row.get("name") or row["alias"]),
-        employee_code=row.get("employee_code"),
+        alias=row.get("alias"),
+        name=(row.get("name") or row["employee_code"]),
+        employee_code=row["employee_code"],
         user_type=row["user_type"],
         ozonetel_agent_id=row.get("ozonetel_agent_id"),
     )

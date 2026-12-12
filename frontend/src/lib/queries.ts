@@ -140,5 +140,5 @@ export function useSuperAdminStatus() {
 
 /** Accounts for the Super Admin user filter. */
 export function useSuperAdminUsers() {
-  return useQuery({ queryKey: ["superadmin-users"], queryFn: api.saUsers, staleTime: 60_000, retry: noRetryOnClientErrors });
+  return useQuery({ queryKey: ["superadmin-users"], queryFn: api.saUsers, staleTime: 0, retry: noRetryOnClientErrors });
 }

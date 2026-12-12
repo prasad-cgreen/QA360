@@ -24,7 +24,7 @@ export function LoginPage() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!username.trim() || !password) {
-      setError(new ApiError(400, "validation_error", "Enter your username and password."));
+      setError(new ApiError(400, "validation_error", "Enter your employee code and password."));
       return;
     }
     setSubmitting(true);
@@ -124,14 +124,15 @@ export function LoginPage() {
 
           <form onSubmit={onSubmit} className="space-y-4" noValidate>
             <div className="space-y-2">
-              <Label htmlFor="username">Username</Label>
+              <Label htmlFor="username">Employee Code</Label>
               <Input
                 id="username"
                 name="username"
                 autoComplete="username"
-                autoCapitalize="off"
+                autoCapitalize="characters"
                 spellCheck={false}
                 autoFocus
+                placeholder="e.g. MTL0173"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 disabled={submitting}

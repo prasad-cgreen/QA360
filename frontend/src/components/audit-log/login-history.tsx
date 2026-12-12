@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -16,7 +17,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input, Label, NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/misc";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -97,18 +104,24 @@ function Stat({
 }) {
   const t = STAT_TONES[tone];
   return (
-    <div className="relative overflow-hidden rounded-xl border bg-card p-4 shadow-sm transition-shadow hover:shadow-md" title={hint}>
-      <span className={cn("absolute inset-x-0 top-0 h-1", t.bar)} aria-hidden />
-      <div className="flex items-start justify-between gap-3">
+    <div
+      className="group rounded-xl border bg-card p-3 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md"
+      title={hint}
+    >
+      <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</div>
-          <div className="mt-1 text-3xl font-bold tabular-nums tracking-tight">{value}</div>
+          <div className="truncate text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{label}</div>
+          <div className="mt-0.5 text-2xl font-bold tabular-nums tracking-tight">{value}</div>
         </div>
-        <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl", t.icon)}>
-          <Icon className="size-5" />
+        <span
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-110",
+            t.icon,
+          )}
+        >
+          <Icon className="size-4" />
         </span>
       </div>
-      <p className="mt-2 line-clamp-1 text-xs text-muted-foreground">{hint}</p>
     </div>
   );
 }
@@ -145,49 +158,137 @@ function UserCell({ username, role }: { username: string; role?: string | null }
 }
 
 type View = "signins" | "daily";
-type Filters = { username?: string; start?: string; end?: string };
+export type Filters = { username?: string; start?: string; end?: string };
 
 /** "05 Dec 2026", "01 Dec 2026 – 05 Dec 2026", "from 01 Dec 2026", or "all dates". */
 function describeDates(f: Filters): string {
   if (f.start && f.end) return f.start === f.end ? day(f.start, shortDayFmt) : `${day(f.start, shortDayFmt)} – ${day(f.end, shortDayFmt)}`;
   if (f.start) return `from ${day(f.start, shortDayFmt)}`;
   if (f.end) return `up to ${day(f.end, shortDayFmt)}`;
-  return "all dates";
+  return "All dates";
 }
 
-function UserOptions({ users }: { users: PortalUser[] }) {
-  const regular = users.filter((u) => u.role !== "super_admin");
-  const supers = users.filter((u) => u.role === "super_admin");
+/** User filter: native-looking closed field (icon + value + chevron), but a fully left-aligned
+ * dropdown list (a native <select>'s option list can't be un-indented, so this uses a menu). */
+function UserSelect({
+  users,
+  value,
+  onChange,
+  loading,
+}: {
+  users: PortalUser[];
+  value: string;
+  onChange: (v: string) => void;
+  loading: boolean;
+}) {
+  const byId = (a: PortalUser, b: PortalUser) => a.id - b.id; // creation order (Nandita, Supriya, Ruchika, Sakshi, Anchal)
+  const regular = users.filter((u) => u.role !== "super_admin").sort(byId);
+  const supers = users.filter((u) => u.role === "super_admin").sort(byId);
   const label = (u: PortalUser) =>
     `${u.username}${u.display_name && u.display_name !== u.username ? ` (${u.display_name})` : ""}${u.is_active ? "" : " · disabled"}`;
+  const selected = value ? [...supers, ...regular].find((u) => u.username === value) : undefined;
+  const display = value ? (selected ? label(selected) : value) : "All Users";
+  const group = "px-2 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground";
+
   return (
-    <>
-      <option value="">All users</option>
-      {supers.length > 0 && (
-        <optgroup label="Super Admin accounts">
-          {supers.map((u) => (
-            <option key={u.username} value={u.username}>
-              {label(u)}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {regular.length > 0 && (
-        <optgroup label="Users">
-          {regular.map((u) => (
-            <option key={u.username} value={u.username}>
-              {label(u)}
-            </option>
-          ))}
-        </optgroup>
-      )}
-    </>
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={loading}
+        aria-label="Filter by user"
+        title="Filter by user"
+        className="flex h-11 w-[13.5rem] items-center gap-2 rounded-md pl-3 pr-2 text-left text-sm font-medium outline-none focus-visible:outline-none disabled:opacity-50"
+      >
+        <Users className="size-4 shrink-0 text-muted-foreground" />
+        <span className="flex-1 truncate">{display}</span>
+        <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-80 w-64 overflow-y-auto">
+        <DropdownMenuItem onSelect={() => onChange("")}>All Users</DropdownMenuItem>
+        {supers.length > 0 && <div className={group}>Super Admin</div>}
+        {supers.map((u) => (
+          <DropdownMenuItem key={u.username} onSelect={() => onChange(u.username)}>
+            {label(u)}
+          </DropdownMenuItem>
+        ))}
+        {regular.length > 0 && <div className={group}>Users</div>}
+        {regular.map((u) => (
+          <DropdownMenuItem key={u.username} onSelect={() => onChange(u.username)}>
+            {label(u)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-export function LoginHistoryPanel() {
+/** Compact filter toolbar — meant to sit on the right of the tabs lane. */
+export function LoginHistoryFilters({
+  draft,
+  setDraft,
+}: {
+  draft: Filters;
+  setDraft: React.Dispatch<React.SetStateAction<Filters>>;
+}) {
   const users = useSuperAdminUsers();
-  const [draft, setDraft] = React.useState<Filters>({});
+  const badRange = Boolean(draft.start && draft.end && draft.end < draft.start);
+  const filtered = Boolean(draft.username || draft.start || draft.end);
+  const ACCENT = "oklch(0.47 0.2 290)";
+  const field = "h-11 border-0 bg-transparent font-medium shadow-none focus-visible:outline-none";
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="flex items-center gap-1 rounded-2xl border bg-card px-2 py-1 shadow-sm">
+        {/* user */}
+        <UserSelect
+          users={users.data?.users ?? []}
+          value={draft.username ?? ""}
+          onChange={(v) => setDraft((d) => ({ ...d, username: v || undefined }))}
+          loading={users.isPending}
+        />
+        <span className="mx-1 h-7 w-px bg-border" aria-hidden />
+        {/* from */}
+        <div className="relative">
+          <CalendarDays className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="date"
+            aria-label="From (IST)"
+            title="From (IST)"
+            value={draft.start ?? ""}
+            max={draft.end || undefined}
+            onChange={(e) => setDraft((d) => ({ ...d, start: e.target.value || undefined }))}
+            className={cn(field, "w-[10rem] pl-9")}
+          />
+        </div>
+        <span className="px-1 text-muted-foreground">–</span>
+        {/* to */}
+        <div className="relative">
+          <CalendarDays className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="date"
+            aria-label="To (IST)"
+            title="To (IST)"
+            value={draft.end ?? ""}
+            min={draft.start || undefined}
+            onChange={(e) => setDraft((d) => ({ ...d, end: e.target.value || undefined }))}
+            className={cn(field, "w-[10rem] pl-9")}
+            aria-invalid={badRange || undefined}
+          />
+        </div>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        className="h-[3.25rem] rounded-2xl px-5 font-semibold"
+        style={{ borderColor: ACCENT, color: ACCENT }}
+        onClick={() => setDraft({})}
+        disabled={!filtered}
+      >
+        <RotateCcw /> Reset
+      </Button>
+    </div>
+  );
+}
+
+export function LoginHistoryPanel({ draft = {} }: { draft?: Filters }) {
   const [view, setView] = React.useState<View>("signins");
   const [page, setPage] = React.useState(1);
   const pageSize = 100;
@@ -202,67 +303,10 @@ export function LoginHistoryPanel() {
     setApplied({ username: draft.username || undefined, start: draft.start || undefined, end: draft.end || draft.start || undefined });
   }, [draft.username, draft.start, draft.end, badRange]);
   const q = useLoginHistory({ page, page_size: pageSize, ...applied });
-  const filtered = Boolean(draft.username || draft.start || draft.end);
-
-  function reset() {
-    setDraft({});
-  }
 
   return (
-    <div className="space-y-5">
-      {/* -------------------------------------------------------------- filters -- */}
-      <Card className="rounded-xl p-4 shadow-sm">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end">
-          <div className="space-y-1.5">
-            <Label htmlFor="lh-user" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Users className="size-3.5" /> User
-            </Label>
-            <NativeSelect
-              id="lh-user"
-              value={draft.username ?? ""}
-              onChange={(e) => setDraft((d) => ({ ...d, username: e.target.value || undefined }))}
-              className="h-10 w-full"
-              disabled={users.isPending}
-            >
-              <UserOptions users={users.data?.users ?? []} />
-            </NativeSelect>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="lh-from" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <CalendarDays className="size-3.5" /> From (IST)
-            </Label>
-            <Input
-              id="lh-from"
-              type="date"
-              value={draft.start ?? ""}
-              max={draft.end || undefined}
-              onChange={(e) => setDraft((d) => ({ ...d, start: e.target.value || undefined }))}
-              className="h-10 w-full"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="lh-to" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <CalendarDays className="size-3.5" /> To (IST)
-            </Label>
-            <Input
-              id="lh-to"
-              type="date"
-              value={draft.end ?? ""}
-              min={draft.start || undefined}
-              onChange={(e) => setDraft((d) => ({ ...d, end: e.target.value || undefined }))}
-              className="h-10 w-full"
-              aria-invalid={badRange || undefined}
-            />
-          </div>
-          <div className="flex sm:col-span-2 lg:col-span-1">
-            <Button type="button" variant="outline" className="h-10 w-full lg:w-auto" onClick={reset} disabled={!filtered}>
-              <RotateCcw /> Reset
-            </Button>
-          </div>
-        </div>
-        {badRange && <p className="mt-2 text-xs text-destructive">The "To" date is before the "From" date.</p>}
-        {users.isError && <p className="mt-2 text-xs text-muted-foreground">Could not load the user list; showing all users.</p>}
-      </Card>
+    <div className="space-y-4">
+      {badRange && <p className="text-xs text-destructive">The "To" date is before the "From" date.</p>}
 
       {/* --------------------------------------------------------------- results -- */}
       {q.isPending ? (
@@ -275,12 +319,18 @@ export function LoginHistoryPanel() {
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : (
         <div className={cn("space-y-4", q.isPlaceholderData && "opacity-60")}>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <UserRound className="size-4" />
             <span>
-              Showing <span className="font-medium text-foreground">{applied.username ?? "all users"}</span>
-              {" · "}
-              <CalendarDays className="mb-0.5 inline size-4" /> {describeDates(applied)}
+              Showing{" "}
+              <span className="font-semibold" style={{ color: "oklch(0.47 0.2 290)" }}>
+                {applied.username ?? "all users"}
+              </span>
+            </span>
+            <span className="h-4 w-px bg-border" aria-hidden />
+            <CalendarDays className="size-4" />
+            <span className="font-semibold" style={{ color: "oklch(0.47 0.2 290)" }}>
+              {describeDates(applied)}
             </span>
             {q.isFetching && <Loader2 className="size-4 animate-spin" />}
           </div>

@@ -380,6 +380,7 @@ export interface LoginDailyCount {
 
 /** An account from c360_users, for the Super Admin user filter. */
 export interface PortalUser {
+  id: number;
   username: string;
   display_name: string;
   role: string;
