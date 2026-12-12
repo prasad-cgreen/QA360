@@ -1,0 +1,12 @@
+{
+  "name": "qa360",
+  "private": true,
+  "description": "Root scripts: run from d:\\Audit\\QA360. They delegate to the frontend package, whose dev script also starts the backend.",
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "dev:api": "npm --prefix frontend run dev:api",
+    "dev:web": "npm --prefix frontend run dev:web",
+    "build": "npm --prefix frontend run build",
+    "test": "cd backend && .venv\\Scripts\\python -m pytest -q"
+  }
+}

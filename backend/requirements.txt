@@ -1,0 +1,14 @@
+fastapi>=0.120,<1.0
+uvicorn[standard]>=0.38,<1.0
+# Pinned: Windows Smart App Control blocks the newer pydantic-core 2.50.x build
+# (_pydantic_core.cp314-win_amd64.pyd) on this machine; 2.41.5 is allowed. See docs/SETUP.md.
+pydantic==2.12.5
+pydantic-core==2.41.5
+pydantic-settings>=2.11,<3
+SQLAlchemy>=2.0.44,<2.1
+PyMySQL>=1.1.2,<2
+paramiko>=4.0,<5
+cryptography>=46
+PyYAML>=6.0.3,<7
+# .xlsx export of call-quality audits (pure Python)
+openpyxl>=3.1.5,<4

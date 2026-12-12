@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+secrets/
+nginx/certs/
+*.pem
+*.key
+known_hosts
+backend/.venv/
+backend/data/
+backend/discovery/
+__pycache__/
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/

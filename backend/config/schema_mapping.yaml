@@ -1,0 +1,219 @@
+# =============================================================================
+# QA360: schema mapping for cgreeninternalworkdb (MySQL 8.0.46)
+# =============================================================================
+# Every table/column below was taken from scripts/discover_schema.py output
+# (2026-11-24; Kotak fields re-verified per lender 2026-11-25). The backend checks them against
+# information_schema on startup.
+#
+# Join keys were VERIFIED on live data (newest rows, counts only):
+#   paid_outcome            dossier_code + loan_reference_number = dossier.loan_account_number   60/60
+#   collection_outcome      dossier_code + loan_account_number   = dossier.loan_account_number   53/60
+#   manual_calling_outcomes dossier_code + loan_id               = dossier.loan_account_number   60/60
+#   fieldvisit_outcomes     dossier_code + loan_account          = dossier.loan_account_number   15/15
+#   cdr_outcomes            dossier_code + account_id            = dossier.loan_account_number   15/15
+#   collections_messages    loan_no                              = dossier.loan_account_number   15/15
+# dossier_code is an allocation BATCH code shared by thousands of rows, so every
+# outcome link uses it TOGETHER with the loan number (never alone).
+#
+# NOT mapped (verified unusable for now):
+#   ivr_outcomes        account_number is empty in recent rows; no reliable loan link
+#   customer_profiles / customer_contacts / customer_addresses
+#                       their customer_id does NOT match dossier.customer_id (0/14);
+#                       they link only via dossier_profiling (2 hops), not supported yet
+#   dossier.account_number, customer_email_id, customer_comm_*: empty in recent rows
+# =============================================================================
+version: 1
+status: verified
+
+lookup:
+  table: dossier
+  primary_key: id                       # PRIMARY (id, created_at); id is index-leading
+  phone:                                # values stored as plain 10-digit numbers
+    - column: customer_contact_number_1 # idx_phone1_suffix
+    - column: customer_contact_number_2 # idx_phone2_suffix
+  loan_account:
+    - column: loan_account_number       # idx_dossier_loan_account_number
+  derived:
+    # The account id = loan_account_number; OLDER Kotak batches leave it empty and store the
+    # account id in customer_id instead (verified 2026-11-25: cdr_outcomes.account_id matched
+    # dossier.customer_id 7/15 on such rows; newest Kotak ARC batch matched loan_account_number 12/12).
+    # Kotak lender ids (lenders table): 6 Kotak Bank ARC, 7 Kotak TW, 27 Kotak Bajaj, 46 KOTAK_Field.
+    account_key:
+      column: loan_account_number
+      fallback:
+        - column: customer_id
+          when: [ { column: lender_id, in: [6, 7, 27, 46] } ]
+
+customer:
+  key: customer_id                      # lender's customer id; groups a customer's loans
+  expand: false                         # dossier.customer_id is NOT indexed → group only, never scan
+  fields:
+    customer_id: customer_id
+    name: customer_name
+    mobile: customer_contact_number_1
+    alternate_mobile: customer_contact_number_2
+    email: customer_email_id
+    address: customer_kyc_address
+    city: { column: customer_kyc_district, label: "District" }
+    state: customer_kyc_state
+    pincode: customer_kyc_pincode
+    company_name: company_name          # Kotak "CompanyName"
+
+loan:
+  dedupe_by: loan_account_number        # same loan re-allocated in several batches → one loan
+  fields:
+    loan_account_number: account_key    # Kotak "AccountID" (derived, see lookup.derived)
+    loan_type: loan_product_category
+    sanctioned_amount: loan_amount
+    disbursal_date: date_of_disbursement
+    tenure_months: loan_tenure_months
+    outstanding_balance: portfolio_outstanding
+    emi_amount: next_due_amount_a
+    overdue_amount: overdue_amount_b
+    total_demand: total_demand
+    next_due_date: next_due_date
+    last_paid_date: last_paid_date
+    last_paid_amount: last_paid_amount
+    settlement_amount: settlement_amount
+    payment_link: pg_link               # Kotak "PaymentLink"
+    priority: client_priority           # Kotak "Priority(1to30)" (closest column; currently empty)
+    dpd: dpd_days
+    bucket: dpd_bucket
+    loan_status: status_of_loan
+    allocation_code: dossier_code
+    allocated_on: created_at
+  sources:                              # small reference tables, cached in memory
+    - table: lenders
+      cache: true
+      link: { column: id, lookup_column: lender_id }
+      fields: { lender: name }
+    - table: product
+      cache: true
+      link: { column: id, lookup_column: product_id }
+      fields: { product: name }
+    - table: bucket
+      cache: true
+      link: { column: id, lookup_column: dpd_bucket_id }
+      fields: { bucket: name }          # used only when dossier.dpd_bucket is empty
+    # Kotak dialer-upload fields that have NO dossier column: newest non-empty value from the
+    # loan's calls in cdr_outcomes (index (dossier_code, account_id)). Loaded on the overview only.
+    - table: cdr_outcomes
+      link: { column: dossier_code, lookup_column: dossier_code,
+              also: [ { column: account_id, lookup_column: account_key } ] }
+      order_by: { column: call_start_date, dir: desc }
+      fields:
+        bank_name: bank_name                    # Kotak "BankName"
+        dialer_start_date: start_date           # Kotak "StartDate"
+        rfc_amount: rfc_amount                  # Kotak "RFCAmount"
+        closure_amount: clouser_amount          # Kotak "ClouserAmount"
+        till_date_paid_amount: till_date_paid_amount  # Kotak "Tilldatepaidamount"
+
+sections:
+  - key: payments
+    kind: payments
+    title: Payments Received
+    table: paid_outcome
+    link: { column: dossier_code, lookup_column: dossier_code,
+            also: [ { column: loan_reference_number, lookup_column: loan_account_number } ] }
+    order_by: { column: paid_date, dir: desc }
+    fields:
+      payment_date: { column: paid_date, type: date }
+      amount: total_collected_inc_dues
+      emi_collected: { column: emi_amount_collected, label: "EMI Collected", type: money }
+      reference: { column: receipt_number, label: "Receipt No." }
+      method: { column: mode, label: "Mode" }
+      status: { column: paid_status, label: "Paid Status" }
+    sortable: [payment_date, amount]
+    filterable: [status, method]
+
+  - key: collection_records
+    kind: payments
+    title: Collection Records
+    table: collection_outcome
+    link: { column: dossier_code, lookup_column: dossier_code,
+            also: [ { column: loan_account_number, lookup_column: loan_account_number } ] }
+    order_by: { column: collection_date, dir: desc }
+    fields:
+      payment_date: { column: collection_date, type: date }
+      amount: collection_amount
+      deposit_date: { column: upi_trx_or_cash_deposit_date, label: "Deposit / UPI Date", type: date }
+      method: { column: bank, label: "Bank" }
+      reference: { column: upi_id, label: "UPI ID", pii: id }
+      remarks: { column: owner, label: "Collected By" }
+      month: { column: month, label: "Month" }
+    sortable: [payment_date, amount]
+    filterable: [method]
+
+  - key: calling
+    kind: collections
+    title: Calling Outcomes
+    table: manual_calling_outcomes
+    link: { column: dossier_code, lookup_column: dossier_code,
+            also: [ { column: loan_id, lookup_column: loan_account_number } ] }
+    order_by: { column: calling_date, dir: desc }
+    fields:
+      event_date: { column: calling_date, type: date }
+      agent: user_name
+      disposition: { column: code, label: "Disposition Code" }
+      called_number: { column: mobile_number, label: "Number Called", type: phone, pii: phone }
+      remarks: remark
+    sortable: [event_date]
+    filterable: [disposition]
+
+  - key: field_visits
+    kind: collections
+    title: Field Visits
+    table: fieldvisit_outcomes
+    link: { column: dossier_code, lookup_column: dossier_code,
+            also: [ { column: loan_account, lookup_column: loan_account_number } ] }
+    order_by: { column: date, dir: desc }
+    fields:
+      event_date: { column: date, type: date }
+      agent: employee_name
+      disposition: { column: code, label: "Visit Code" }
+      ptp_date: ptp_date
+      amount_collected: { column: amount_collected, label: "Amount Collected", type: money }
+      remarks: visit_remarks
+    sortable: [event_date]
+    filterable: [disposition]
+
+  - key: dialer_calls
+    kind: communications
+    title: Dialer Calls
+    table: cdr_outcomes                 # ~24 GB; index (dossier_code, account_id) keeps this cheap
+    link: { column: dossier_code, lookup_column: dossier_code,
+            also: [ { column: account_id, lookup_column: account_key } ] }
+    order_by: { column: call_start_date, dir: desc }
+    fields:
+      sent_at: { column: call_start_date, label: "Call Date", type: date }
+      call_time: { column: call_start_time, label: "Start Time" }
+      ucid: { column: UCID, label: "UCID" }                       # Kotak "UCID"
+      campaign: { column: campaign_name, label: "Campaign" }      # Kotak "Campaign"
+      direction: { column: call_type, label: "Call Type" }
+      recipient: { column: customer_number, label: "Customer Number" }
+      delivery_status: { column: call_status, label: "Call Status" }
+      agent_name: { column: connected_to_agent, label: "Agent" }  # Kotak "Agent ID" (holds agent NAMES)
+      duration: { column: total_call_duration, label: "Duration" }
+      message: { column: disposition_name, label: "Disposition" }
+    sortable: [sent_at]
+    filterable: [delivery_status]
+
+  - key: messages
+    kind: communications
+    title: Collection Messages
+    table: collections_messages         # small table (~9k rows); loan_no is not indexed
+    link: { column: loan_no, lookup_column: loan_account_number }
+    order_by: { column: date_of_message_sent, dir: desc }
+    fields:
+      sent_at: { column: date_of_message_sent, type: datetime }
+      message: message_sent
+      delivery_status: { column: status, label: "Status" }
+      amount_collected: { column: amount_collected, label: "Amount Collected", type: money }
+      agent_name: { column: agent_name, label: "Agent" }
+      mode: { column: collection_mode, label: "Collection Mode" }
+    sortable: [sent_at]
+    filterable: [delivery_status]
+
+freshness:
+  table: dossier
+  column: created_at                    # idx_dossier_created_lender (created_at, lender_id)
