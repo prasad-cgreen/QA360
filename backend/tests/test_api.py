@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import select
 
 from app.db.appdb import AuditLog, User
@@ -239,3 +240,59 @@ def test_superadmin_user_list_has_no_secrets(client):
     users = client.get("/api/superadmin/users").json()["users"]
     assert {x["username"] for x in users} >= {"agent1", "admin1", "root1"}
     assert all("password_hash" not in x and "failed_logins" not in x for x in users)
+
+
+# ------------------------------------------------------------ sign-in throttling --
+def _fail(client, username, url="/api/auth/login"):
+    return client.post(url, json={"username": username, "password": "wrong-password-1"})
+
+
+def test_unknown_username_is_throttled_like_a_real_one(client):
+    """An employee code with no c360_users row (never signed in) is still limited, with the same answer a real
+    account gets, so the response doesn't reveal which codes exist."""
+    for _ in range(5):
+        assert _fail(client, "ghost").status_code == 401
+    r = _fail(client, "ghost")
+    assert r.status_code == 429 and r.json()["error"]["code"] == "account_locked" and r.headers["retry-after"]
+    with client.app_state.container.appdb.session() as s:  # type: ignore[attr-defined]
+        assert s.scalar(select(User).where(User.username == "ghost")) is None
+
+
+def test_throttled_username_never_reaches_the_password_check(client, monkeypatch):
+    for _ in range(5):
+        _fail(client, "Agent1 ")  # same account however it's typed
+    auth = client.app_state.container.auth  # type: ignore[attr-defined]
+    monkeypatch.setattr(auth, "authenticate", lambda *a, **k: pytest.fail("password checked while throttled"))
+    r = client.post("/api/auth/login", json={"username": "agent1", "password": PASSWORD})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "account_locked"
+
+
+def test_successful_sign_in_clears_the_username_count(client):
+    for _ in range(4):
+        assert _fail(client, "agent1").status_code == 401
+    login(client, "agent1")
+    for _ in range(4):
+        assert _fail(client, "agent1").status_code == 401  # starts again from zero: not locked
+
+
+def test_username_limit_is_per_portal(client):
+    """The in-memory count is kept per sign-in page. (A real account's database lockout, c360_users.locked_until,
+    still applies on both pages; a name with no account isolates the in-memory limit.)"""
+    for _ in range(5):
+        _fail(client, "nobody", "/api/superadmin/auth/login")
+    # The portal's per-IP limit is also 5 a minute; forget it, as if the next try came from another address.
+    client.app_state.container.limiter.clear("superadmin-login-ip:testclient")  # type: ignore[attr-defined]
+    assert _fail(client, "nobody", "/api/superadmin/auth/login").json()["error"]["code"] == "account_locked"
+    assert _fail(client, "nobody").json()["error"]["code"] == "invalid_credentials"
+
+
+def test_per_ip_limit_across_usernames(client):
+    """Spraying many usernames from one address hits the per-IP limit (10 a minute), which isn't audited."""
+    codes = [_fail(client, f"user{i}").status_code for i in range(11)]
+    assert codes[:10] == [401] * 10 and codes[10] == 429
+    r = _fail(client, "user99")
+    assert r.json()["error"]["code"] == "rate_limited"
+    client.app_state.container.audit.flush()  # type: ignore[attr-defined]
+    with client.app_state.container.appdb.session() as s:  # type: ignore[attr-defined]
+        statuses = list(s.scalars(select(AuditLog.status).where(AuditLog.action == "login_failed")))
+    assert "rate_limited" not in statuses and len(statuses) == 10

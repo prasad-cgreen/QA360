@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from app.api.deps import Container, client_ip, current_user, get_container, require, user_payload
+from app.api.deps import (
+    Container, check_login_attempt, client_ip, current_user, get_container, record_login_result, require, user_payload,
+)
 from app.core.errors import ApiError
 from app.core.security import keyed_hash
 from app.db.appdb import User
@@ -31,16 +33,21 @@ class LoginBody(BaseModel):
 @router.post("/auth/login", tags=["auth"])
 def login(body: LoginBody, request: Request, response: Response, c: Container = Depends(get_container)) -> dict:
     ctx = _ctx(request, c)
-    retry = c.limiter.hit(f"login-ip:{ctx['ip']}", 10, 60)
-    if retry:
-        raise ApiError(429, "rate_limited", "Too many sign-in attempts. Please wait and try again.", retry_after=retry)
     try:
-        user = c.auth.authenticate(body.username, body.password, portal="app")
+        check_login_attempt(c, "app", body.username, ctx["ip"], ip_limit=10)
+        try:
+            user = c.auth.authenticate(body.username, body.password, portal="app")
+        except ApiError as exc:
+            record_login_result(c, "app", body.username, exc)
+            raise
     except ApiError as exc:
-        if exc.status < 500:  # a real credential/lockout failure — not a DB/tunnel outage (503)
+        # A real credential/lockout failure is recorded; not a DB/tunnel outage (503), and not the per-IP limit
+        # (one IP hammering the form must not turn into a database write per request).
+        if exc.status < 500 and exc.code != "rate_limited":
             c.audit.record("login_failed", username=body.username.strip().lower(), status=exc.code, **ctx)
             c.auth.record_failed_login(body.username, exc.code, ctx["ip"], ctx["user_agent"])
         raise
+    record_login_result(c, "app", body.username, None)
     token = c.auth.create_session(user, ctx["ip"], ctx["user_agent"])
     response.set_cookie(
         c.settings.session_cookie_name, token, httponly=True, secure=c.settings.session_cookie_secure,

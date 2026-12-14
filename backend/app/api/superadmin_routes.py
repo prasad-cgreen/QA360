@@ -15,7 +15,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 
-from app.api.deps import Container, client_ip, current_superadmin, get_container, user_payload
+from app.api.deps import (
+    Container, check_login_attempt, client_ip, current_superadmin, get_container, record_login_result, user_payload,
+)
 from app.api.routes import LoginBody
 from app.core.errors import ApiError
 from app.db.appdb import User
@@ -33,16 +35,20 @@ def _ctx(request: Request, c: Container) -> dict:
 @router.post("/auth/login")
 def login(body: LoginBody, request: Request, response: Response, c: Container = Depends(get_container)) -> dict:
     ctx = _ctx(request, c)
-    retry = c.limiter.hit(f"superadmin-login-ip:{ctx['ip']}", 5, 60)
-    if retry:
-        raise ApiError(429, "rate_limited", "Too many sign-in attempts. Please wait and try again.", retry_after=retry)
     try:
-        user = c.auth.authenticate(body.username, body.password, portal="superadmin")
+        check_login_attempt(c, "superadmin", body.username, ctx["ip"], ip_limit=5)
+        try:
+            user = c.auth.authenticate(body.username, body.password, portal="superadmin")
+        except ApiError as exc:
+            record_login_result(c, "superadmin", body.username, exc)
+            raise
     except ApiError as exc:
-        c.audit.record("login_failed", username=body.username.strip().lower(), status=exc.code,
-                       detail="Super Admin portal", **ctx)
-        c.auth.record_failed_login(body.username, exc.code, ctx["ip"], ctx["user_agent"])
+        if exc.code != "rate_limited":  # the per-IP limit isn't written to the database on every request
+            c.audit.record("login_failed", username=body.username.strip().lower(), status=exc.code,
+                           detail="Super Admin portal", **ctx)
+            c.auth.record_failed_login(body.username, exc.code, ctx["ip"], ctx["user_agent"])
         raise
+    record_login_result(c, "superadmin", body.username, None)
     token = c.auth.create_session(user, ctx["ip"], ctx["user_agent"])
     response.set_cookie(
         c.settings.superadmin_cookie_name, token, httponly=True, secure=c.settings.session_cookie_secure,

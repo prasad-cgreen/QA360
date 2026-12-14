@@ -87,3 +87,57 @@ def test_password_hashing():
 def test_log_scrubbing():
     out = scrub("user searched 9876543210 email a.b@x.com password=hunter2")
     assert "9876543210" not in out and "a.b@x.com" not in out and "hunter2" not in out
+
+
+# ------------------------------------------------------------ rate limiter / client IP --
+def test_limiter_counts_failures_only():
+    from app.core.ratelimit import SlidingWindowLimiter
+
+    lim = SlidingWindowLimiter()
+    assert lim.blocked("k", 2, 60) is None  # checking records nothing
+    assert lim.blocked("k", 2, 60) is None
+    lim.record("k", 60)
+    lim.record("k", 60)
+    assert 1 <= lim.blocked("k", 2, 60) <= 61
+    lim.clear("k")
+    assert lim.blocked("k", 2, 60) is None
+
+
+def test_limiter_drops_stale_keys_when_full(monkeypatch):
+    from app.core import ratelimit
+
+    monkeypatch.setattr(ratelimit, "MAX_KEYS", 3)
+    clock = [1000.0]
+    monkeypatch.setattr(ratelimit.time, "monotonic", lambda: clock[0])
+    lim = ratelimit.SlidingWindowLimiter()
+    for k in ("a", "b", "c"):
+        lim.record(k, 60)
+    clock[0] += 61  # a, b, c are now outside every window
+    lim.record("d", 60)  # 4 keys > MAX_KEYS: the stale ones go
+    assert set(lim._hits) == {"d"}
+
+
+def _req(xff: str | None, peer: str = "10.0.0.5"):
+    from starlette.requests import Request
+
+    headers = [(b"x-forwarded-for", xff.encode())] if xff is not None else []
+    return Request({"type": "http", "headers": headers, "client": (peer, 1234)})
+
+
+@pytest.mark.parametrize(("count", "xff", "expected"), [
+    (0, "203.0.113.7", "10.0.0.5"),                    # proxy headers not trusted: the TCP peer
+    (1, "203.0.113.7", "203.0.113.7"),                 # bundled nginx overwrites the header
+    (1, "6.6.6.6, 203.0.113.7", "203.0.113.7"),        # client-supplied entries on the left are ignored
+    (1, "203.0.113.7:51234", "203.0.113.7"),           # IIS ARR style ip:port
+    (1, "[2001:db8::1]:443", "2001:db8::1"),
+    (1, "2001:db8::1", "2001:db8::1"),
+    (1, "not-an-ip", "10.0.0.5"),                      # garbage never becomes a rate-limit key
+    (1, None, "10.0.0.5"),                             # no proxy in front (e.g. local dev): the TCP peer
+    (2, "203.0.113.7", "10.0.0.5"),                    # fewer entries than proxies: don't guess
+])
+def test_client_ip(count, xff, expected):
+    from types import SimpleNamespace
+
+    from app.api.deps import client_ip
+
+    assert client_ip(_req(xff), SimpleNamespace(trusted_proxy_count=count)) == expected
