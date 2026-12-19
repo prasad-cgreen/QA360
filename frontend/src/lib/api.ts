@@ -266,6 +266,11 @@ export const api = {
 
   // call-quality audits (always the signed-in auditor's own)
   qaForm: () => request<QAForm>("/qa/form"),
+  // TL names: one list shared by all auditors
+  qaAddTL: (name: string) =>
+    request<{ name: string; added: boolean; tl_names: string[] }>("/qa/tl-names", { method: "POST", body: { name } }),
+  qaRemoveTL: (name: string) =>
+    request<{ name: string; tl_names: string[] }>("/qa/tl-names", { method: "DELETE", params: { name } }),
   qaContext: (callRef: string, signal?: AbortSignal) =>
     request<QAContext>("/qa/context", { params: { call_ref: callRef }, signal }),
   qaCreate: (callRef: string, body: QAAuditFields) =>

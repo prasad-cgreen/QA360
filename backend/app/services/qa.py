@@ -20,17 +20,18 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import ApiError
 from app.core.security import RefSigner
 from app.datasource.base import money_str
-from app.db.appdb import AppDB, QAAudit, QAAuditAnswer, QAAuditSection, User, utcnow
+from app.db.appdb import AUDIT_ACTIVE, AUDIT_EDITED, AppDB, QAAudit, QAAuditAnswer, QAAuditSection, User, utcnow
 from app.services import qa_form
 from app.services.calls import CallsService, valid_recording_url
 from app.services.normalize import NormalizedQuery
 from app.services.qa_export import ExportRow
+from app.services.tl_names import TLNames, name_key
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ INDIA = timezone(timedelta(hours=5, minutes=30), "IST")  # audit dates are the Q
 MAX_EXPORT_ROWS = 20_000
 MAX_EXPORT_DAYS = 400
 MAX_DOSSIER_LOOKUPS = 100  # accounts per export looked up for audits saved without POS/TOS
+MAX_UPDATES = 1  # an auditor may correct a submitted audit once; after that it's locked
 DOSSIER_LOOKUP_CHUNK = 20  # accounts per dossier search (keeps each search well under its row cap)
 
 
@@ -52,7 +54,7 @@ def recording_hash(url: str) -> str:
 def _aware(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)  # SQLite/MySQL DATETIME come back naive (UTC)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)  # app-DB times come back aware (India time)
 
 
 def _iso(v: Any) -> str | None:
@@ -103,10 +105,15 @@ class AuditInput:
     fatal: bool = False
 
 
-def _validated(inp: AuditInput) -> tuple[str, str, qa_form.Score, str | None, str | None]:
-    tl = qa_form.normalize_tl(inp.tl_name or "")
+def _validated(inp: AuditInput, tl_names: TLNames, keep_tl: str | None = None,
+               ) -> tuple[str, str, qa_form.Score, str | None, str | None]:
+    """keep_tl: the TL already on the audit being edited; still accepted after it was taken off the list."""
+    tl = tl_names.resolve(inp.tl_name or "")
+    if tl is None and keep_tl and name_key(keep_tl) == name_key(inp.tl_name or ""):
+        tl = keep_tl
     if tl is None:
-        raise ApiError(400, "invalid_query", "Choose the TL name from the list.", field="tl_name")
+        raise ApiError(400, "invalid_query", "Choose the TL name from the list (or add it to the list first).",
+                       field="tl_name")
     summary = (inp.summary or "").strip()
     if not summary:
         raise ApiError(400, "invalid_query", "Write the audit summary / feedback.", field="summary")
@@ -128,10 +135,11 @@ def _validated(inp: AuditInput) -> tuple[str, str, qa_form.Score, str | None, st
 class QAService:
     FACTS_TTL_S = 900  # the form loads the facts; the submit a few minutes later reuses them (no 2nd APR query)
 
-    def __init__(self, appdb: AppDB, calls: CallsService, signer: RefSigner) -> None:
+    def __init__(self, appdb: AppDB, calls: CallsService, signer: RefSigner, tl_names: TLNames | None = None) -> None:
         self.db = appdb
         self.calls = calls
         self.signer = signer
+        self.tl_names = tl_names or TLNames(appdb)
         self._facts: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
         self._facts_lock = threading.Lock()
 
@@ -210,7 +218,7 @@ class QAService:
     # ------------------------------------------------------------------ write --
     def create(self, user: User, call_ref: str, inp: AuditInput) -> tuple[dict[str, Any], bool]:
         """Returns (audit, created). Created is False when this exact submission was already stored."""
-        tl, summary, sc, intent, capability = _validated(inp)
+        tl, summary, sc, intent, capability = _validated(inp, self.tl_names)
         facts = self.call_facts(user, call_ref)
         rh = recording_hash(facts["recording_url"])
         existing = self._find_by_recording(user.id, rh)
@@ -247,23 +255,49 @@ class QAService:
                        "Open it to update the audit instead.")
 
     def update(self, user: User, audit_id: int, inp: AuditInput) -> dict[str, Any]:
-        tl, summary, sc, intent, capability = _validated(inp)
+        """Update a submitted audit, once. Nothing is overwritten: the submitted row is kept as status Edited
+        (history, with its own sections and answers) and the update is stored as a NEW row, status Active,
+        original_id = the submitted row. Returns the new row; it can't be updated again."""
         with self.db.session() as ses:
-            audit = ses.scalar(select(QAAudit).where(QAAudit.id == audit_id, QAAudit.auditor_id == user.id))
-            if audit is None:
+            orig = ses.scalar(select(QAAudit).where(*_mine_active(user), QAAudit.id == audit_id))
+            if orig is None:
                 raise ApiError(404, "not_found", "This audit doesn't exist or isn't yours.")
-            audit.tl_name, audit.summary, audit.updated_at = tl, summary, utcnow()
+            if not can_update(orig):
+                raise _locked()
+            tl, summary, sc, intent, capability = _validated(inp, self.tl_names, keep_tl=orig.tl_name)
+            copied = {c.key: getattr(orig, c.key) for c in QAAudit.__table__.columns if c.key not in _VERSION_COLS}
+            # Retire the submitted row only if it is still Active and unused: of two updates sent at once
+            # (double click, two tabs) exactly one gets past this row lock; the other is refused.
+            claimed = ses.execute(
+                update(QAAudit)
+                .where(*_mine_active(user), QAAudit.id == orig.id, QAAudit.update_count < MAX_UPDATES)
+                .values(status=AUDIT_EDITED, active_slot=None, update_count=QAAudit.update_count + 1)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if claimed != 1:
+                ses.rollback()
+                raise _locked()
+            audit = QAAudit(**copied)  # the call, auditor and first-submitted date/time stay as submitted
+            audit.status, audit.active_slot, audit.original_id = AUDIT_ACTIVE, 1, orig.id
+            audit.update_count = (orig.update_count or 0) + 1
+            audit.form_version, audit.tl_name, audit.summary, audit.updated_at = (
+                qa_form.FORM_VERSION, tl, summary, utcnow())
             self._apply_extras(audit, inp, intent, capability)
             self._apply_score(audit, sc)
-            for model in (QAAuditAnswer, QAAuditSection):
-                ses.execute(delete(model).where(model.audit_id == audit.id, model.auditor_id == user.id))
+            ses.add(audit)
+            try:
+                ses.flush()  # assigns audit.id
+            except IntegrityError:  # another update of the same original won the race
+                ses.rollback()
+                raise _locked() from None
             self._add_children(ses, audit, sc)
             ses.commit()
         return audit_json(audit, sc)
 
     def delete(self, user: User, audit_id: int) -> QAAudit:
+        """Deletes the current (Active) version; Edited versions before it stay as history."""
         with self.db.session() as ses:
-            audit = ses.scalar(select(QAAudit).where(QAAudit.id == audit_id, QAAudit.auditor_id == user.id))
+            audit = ses.scalar(select(QAAudit).where(*_mine_active(user), QAAudit.id == audit_id))
             if audit is None:
                 raise ApiError(404, "not_found", "This audit doesn't exist or isn't yours.")
             for model in (QAAuditAnswer, QAAuditSection):
@@ -303,11 +337,12 @@ class QAService:
     # ------------------------------------------------------------------- read --
     def _find_by_recording(self, auditor_id: int, rh: str) -> QAAudit | None:
         with self.db.session() as ses:
-            return ses.scalar(select(QAAudit).where(QAAudit.auditor_id == auditor_id, QAAudit.recording_hash == rh))
+            return ses.scalar(select(QAAudit).where(QAAudit.auditor_id == auditor_id, QAAudit.recording_hash == rh,
+                                                    QAAudit.status == AUDIT_ACTIVE))
 
     def get(self, user: User, audit_id: int) -> dict[str, Any]:
         with self.db.session() as ses:
-            audit = ses.scalar(select(QAAudit).where(QAAudit.id == audit_id, QAAudit.auditor_id == user.id))
+            audit = ses.scalar(select(QAAudit).where(*_mine_active(user), QAAudit.id == audit_id))
             if audit is None:
                 raise ApiError(404, "not_found", "This audit doesn't exist or isn't yours.")
             answers = ses.scalars(select(QAAuditAnswer).where(
@@ -324,7 +359,7 @@ class QAService:
 
     def list(self, user: User, date_from: date | None, date_to: date | None, page: int,
              page_size: int) -> dict[str, Any]:
-        conds = [QAAudit.auditor_id == user.id]
+        conds = list(_mine_active(user))
         if date_from:
             conds.append(QAAudit.audit_date >= date_from)
         if date_to:
@@ -396,7 +431,7 @@ class QAService:
             raise ApiError(400, "invalid_query", "Export at most one year at a time.", field="start")
         with self.db.session() as ses:
             audits = ses.scalars(
-                select(QAAudit).where(QAAudit.auditor_id == user.id, QAAudit.audit_date >= date_from,
+                select(QAAudit).where(*_mine_active(user), QAAudit.audit_date >= date_from,
                                       QAAudit.audit_date <= date_to)
                 .order_by(QAAudit.audit_date, QAAudit.id).limit(MAX_EXPORT_ROWS + 1)
             ).all()
@@ -418,6 +453,24 @@ class QAService:
             pos, tos = (a.pos_amount, a.tos_amount) if stored else legacy.get(a.account_id.strip().upper(), (None, None))
             rows.append(ExportRow(a, answers[a.id], ai.get(a.id), pos, tos, intent_band(a), capability_band(a)))
         return rows
+
+# Set per version, never copied from the submitted row to the updated one.
+_VERSION_COLS = {"id", "status", "original_id", "active_slot", "update_count", "updated_at"}
+
+
+def _mine_active(user: User) -> tuple:
+    """This auditor's current audits: Edited (superseded) versions are history and appear nowhere."""
+    return QAAudit.auditor_id == user.id, QAAudit.status == AUDIT_ACTIVE
+
+
+def can_update(a: QAAudit) -> bool:
+    return (a.status or AUDIT_ACTIVE) == AUDIT_ACTIVE and (a.update_count or 0) < MAX_UPDATES
+
+
+def _locked() -> ApiError:
+    return ApiError(409, "update_limit",
+                    "This audit has already been updated once and can't be changed again.")
+
 
 def _full_json(audit: QAAudit, answers: dict[str, str], sections: list[dict[str, Any]]) -> dict[str, Any]:
     return {
@@ -486,4 +539,8 @@ def audit_summary_json(a: QAAudit) -> dict[str, Any]:
         "percentage": float(pct),
         "grade": a.grade,
         "fatal": bool(a.fatal),
+        "update_count": a.update_count or 0,
+        "can_update": can_update(a),
+        "status": a.status or AUDIT_ACTIVE,
+        "original_id": a.original_id,
     }

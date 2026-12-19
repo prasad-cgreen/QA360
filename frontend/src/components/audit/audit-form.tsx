@@ -8,6 +8,8 @@ import {
   ChevronsDownUp,
   ClipboardCheck,
   IdCard,
+  ListPlus,
+  Lock,
   Loader2,
   RotateCcw,
   Send,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CollapseHeader, useCollapsed } from "@/components/ui/collapse";
+import { TLManager } from "@/components/audit/tl-manager";
 import { friendlyMessage } from "@/lib/api";
 import { formatDate, formatMoney } from "@/lib/format";
 import type { QAAnswer, QAAudit, QAAuditFields, QAForm } from "@/lib/types";
@@ -388,7 +391,10 @@ export function AuditForm({
   const [saving, setSaving] = React.useState(false);
   const [serverError, setServerError] = React.useState<string | null>(null);
   const [saved, setSaved] = React.useState<{ audit: QAAudit; action: "submitted" | "updated" } | null>(null);
+  // An audit can be updated once: after that the server refuses further changes.
+  const locked = !!existing && existing.can_update === false;
   const tlId = React.useId();
+  const [tlEditing, setTlEditing] = React.useState(false);
   const [infoCollapsed, toggleInfo] = useCollapsed("audit.info");
   const sumId = React.useId();
   const baseId = React.useId();
@@ -489,6 +495,7 @@ export function AuditForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (locked || saving) return; // Enter in a field submits the form too
     if (errorList.length) {
       setShowErrors(true);
       if (errors.tl_name) {
@@ -595,9 +602,38 @@ export function AuditForm({
             {form.tl_names.map((n) => (
               <option key={n} value={n} className="text-foreground">{n}</option>
             ))}
+            {/* a TL since taken off the list, still named on this audit (or draft) */}
+            {draft.tl_name && !form.tl_names.includes(draft.tl_name) && (
+              <option value={draft.tl_name} className="text-foreground">{draft.tl_name} (removed from list)</option>
+            )}
           </select>
+          <button
+            type="button"
+            onClick={() => setTlEditing((v) => !v)}
+            aria-expanded={tlEditing}
+            aria-label="Add or remove TL names"
+            title="Add or remove TL names"
+            className={cn(
+              "-my-1 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border text-muted-foreground hover:bg-muted hover:text-foreground",
+              tlEditing ? "border-primary/50 bg-primary/5 text-primary" : "border-input bg-card",
+            )}
+          >
+            <ListPlus className="size-4" />
+          </button>
         </InfoRow>
       </dl>
+      {tlEditing && (
+        <TLManager
+          names={form.tl_names}
+          selected={draft.tl_name}
+          onPick={(n) => set("tl_name", n)}
+          onRemoved={(n) => {
+            // A new audit can't be submitted with a removed TL: clear it. An existing audit may keep its TL.
+            if (!existing && draft.tl_name === n) set("tl_name", "");
+          }}
+          onClose={() => setTlEditing(false)}
+        />
+      )}
       {!fromApr && (
         <p className="mt-2 flex gap-1.5 text-[12px] text-warning">
           <TriangleAlert className="mt-px size-3.5 shrink-0" />
@@ -805,19 +841,26 @@ export function AuditForm({
           </div>
         )}
         <div className="flex flex-wrap items-center gap-3 border-t pt-3.5">
-          {existing && !saved && (
+          {existing && locked ? (
             <p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
-              <ClipboardCheck className="size-4" /> Audited on {formatDate(existing.audit_date)}. Saving updates that audit.
+              <Lock className="size-4" /> Audited on {formatDate(existing.audit_date)}. It has already been updated once,
+              so it can't be changed again.
             </p>
-          )}
+          ) : existing && !saved ? (
+            <p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+              <ClipboardCheck className="size-4" /> Audited on {formatDate(existing.audit_date)}. You can update it
+              once; after that it's locked.
+            </p>
+          ) : null}
           <div className="ml-auto flex flex-wrap gap-2">
             {footerExtra}
             <Button type="button" variant="outline" onClick={reset} disabled={saving}>
               <RotateCcw /> {existing ? "Discard changes" : "Reset"}
             </Button>
-            <Button type="submit" disabled={saving} className="min-w-36">
-              {saving ? <Loader2 className="animate-spin" /> : <Send />}
-              {existing ? "Update Audit" : "Submit Audit"}
+            <Button type="submit" disabled={saving || locked} className="min-w-36"
+              title={locked ? "This audit has already been updated once" : undefined}>
+              {saving ? <Loader2 className="animate-spin" /> : locked ? <Lock /> : <Send />}
+              {existing ? (locked ? "Update used" : "Update Audit") : "Submit Audit"}
             </Button>
           </div>
         </div>

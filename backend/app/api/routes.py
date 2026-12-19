@@ -60,8 +60,7 @@ def login(body: LoginBody, request: Request, response: Response, c: Container = 
 @router.post("/auth/logout", status_code=204, tags=["auth"])
 def logout(request: Request, response: Response, c: Container = Depends(get_container)) -> Response:
     token = request.cookies.get(c.settings.session_cookie_name)
-    user = c.auth.resolve(token, touch=False)
-    ended = c.auth.revoke(token)  # writes logout_at / logout_reason = signed_out in c360_login_history
+    user, ended = c.auth.sign_out(token)  # writes logout_at / logout_reason = signed_out in c360_login_history
     if user:
         c.audit.record("logout", user=user, status="ok" if ended else "already_ended", **_ctx(request, c))
     elif token:  # the session had already timed out or been ended: still record the click

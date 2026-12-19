@@ -22,6 +22,8 @@ interface SessionDataValue {
   search: SearchState;
   runSearch: (query: string, type: SearchType) => Promise<void>;
   clearSearch: () => void;
+  /** Close the results but keep what was typed: the account number and the call dates stay filled in. */
+  clearResults: () => void;
   /** Created-at range for Call Details (null = all dates). */
   range: CallRange;
   setRange: (r: CallRange) => void;
@@ -69,6 +71,11 @@ export function SessionDataProvider({ children }: { children: React.ReactNode })
     setRange(null);
   }, []);
 
+  const clearResults = React.useCallback(() => {
+    abortRef.current?.abort();
+    setSearch((s) => ({ ...initialSearch, query: s.query, type: s.type }));
+  }, []);
+
   // Drop all in-memory customer data as soon as the session ends (logout or expiry).
   const { state: authState } = useAuth();
   React.useEffect(() => {
@@ -81,8 +88,8 @@ export function SessionDataProvider({ children }: { children: React.ReactNode })
   }, [authState.status]);
 
   const value = React.useMemo(
-    () => ({ search, runSearch, clearSearch, range, setRange, dataSource, reportDataSource }),
-    [search, runSearch, clearSearch, range, dataSource, reportDataSource],
+    () => ({ search, runSearch, clearSearch, clearResults, range, setRange, dataSource, reportDataSource }),
+    [search, runSearch, clearSearch, clearResults, range, dataSource, reportDataSource],
   );
   return <SessionDataContext.Provider value={value}>{children}</SessionDataContext.Provider>;
 }

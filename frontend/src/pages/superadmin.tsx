@@ -92,7 +92,7 @@ function SuperAdminLogin() {
             <AlertCircle />
             <div>
               <AlertTitle>Session ended</AlertTitle>
-              <AlertDescription>You were signed out after a period of inactivity. Please sign in again.</AlertDescription>
+              <AlertDescription>Your session ended: sessions last 8 hours from sign-in. Please sign in again.</AlertDescription>
             </div>
           </Alert>
         )}
@@ -102,7 +102,7 @@ function SuperAdminLogin() {
             <div>
               <AlertTitle>Sign-out not confirmed</AlertTitle>
               <AlertDescription>
-                The server could not be reached. The session will end automatically after 60 minutes of inactivity.
+                The server could not be reached. The session will end automatically 8 hours after sign-in.
               </AlertDescription>
             </div>
           </Alert>
@@ -260,7 +260,7 @@ function SuperAdminHome() {
               <LoginHistoryFilters draft={loginDraft} setDraft={setLoginDraft} />
             ) : (
               <p className="text-xs text-muted-foreground">
-                Times in IST · sessions end after 60 min of inactivity
+                Times in IST · sessions end 8 h after sign-in
               </p>
             )}
           </div>

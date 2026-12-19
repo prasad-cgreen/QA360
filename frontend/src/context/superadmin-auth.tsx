@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { SigningOutOverlay } from "@/components/signing-out-overlay";
 import { api, ApiError } from "@/lib/api";
 import type { User } from "@/lib/types";
 
@@ -49,18 +50,33 @@ export function SuperAdminAuthProvider({ children }: { children: React.ReactNode
     [clearPortalData],
   );
 
+  // Cover the portal from the click until the server confirms, so it's clear the sign-out is in progress.
+  const [signingOut, setSigningOut] = React.useState<false | "busy" | "retrying">(false);
+  const signingOutRef = React.useRef(false);
+
   const logout = React.useCallback(async () => {
-    let confirmed = false;
-    for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
-      try {
-        await api.saLogout();
-        confirmed = true;
-      } catch {
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500));
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut("busy");
+    try {
+      let confirmed = false;
+      for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
+        try {
+          await api.saLogout();
+          confirmed = true;
+        } catch {
+          if (attempt < 2) {
+            setSigningOut("retrying");
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
       }
+      clearPortalData();
+      setState({ status: "anonymous", user: null, reason: confirmed ? "logged_out" : "logout_unconfirmed" });
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
     }
-    clearPortalData();
-    setState({ status: "anonymous", user: null, reason: confirmed ? "logged_out" : "logout_unconfirmed" });
   }, [clearPortalData]);
 
   const expired = React.useCallback(() => {
@@ -69,7 +85,12 @@ export function SuperAdminAuthProvider({ children }: { children: React.ReactNode
   }, [clearPortalData]);
 
   const value = React.useMemo(() => ({ state, login, logout, expired }), [state, login, logout, expired]);
-  return <SuperAdminAuthContext.Provider value={value}>{children}</SuperAdminAuthContext.Provider>;
+  return (
+    <SuperAdminAuthContext.Provider value={value}>
+      {children}
+      {signingOut && <SigningOutOverlay retrying={signingOut === "retrying"} />}
+    </SuperAdminAuthContext.Provider>
+  );
 }
 
 export function useSuperAdminAuth() {

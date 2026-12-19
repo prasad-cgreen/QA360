@@ -9,6 +9,7 @@ Never the business (read-only) database. Two deployments:
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -16,10 +17,12 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint,
-    create_engine, event, inspect, text,
+    create_engine, event, exc, inspect, text,
 )
 from sqlalchemy.engine import URL, Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -30,6 +33,32 @@ log = logging.getLogger(__name__)
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving: always UTC + 5:30
+
+
+class ISTDateTime(TypeDecorator):
+    """A moment in time, stored in the table as India wall-clock time (plain DATETIME, e.g. 2026-12-18 13:26:56).
+
+    So the c360_ tables read in India time in any SQL client. In Python the value is always timezone-aware:
+    anything written is converted to India time (a naive value is taken as UTC, as everywhere in this app), and
+    anything read comes back as an aware India time, so comparisons with utcnow() stay exact.
+    """
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):  # noqa: ANN001, ANN201
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return value.astimezone(IST).replace(tzinfo=None)
+        return value
+
+    def process_result_value(self, value, dialect):  # noqa: ANN001, ANN201
+        if isinstance(value, datetime):
+            return value.replace(tzinfo=IST) if value.tzinfo is None else value.astimezone(IST)
+        return value
 
 
 class Base(DeclarativeBase):
@@ -45,19 +74,19 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
-    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_until: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
     # when this user's most recent session ended (Sign out, timeout, revocation); detail in c360_login_history
-    last_logout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_logout_at: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
 
 
 class SessionRow(Base):
     __tablename__ = "c360_sessions"
     token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("c360_users.id", ondelete="CASCADE"), index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
     ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
@@ -65,7 +94,7 @@ class SessionRow(Base):
 class AuditLog(Base):
     __tablename__ = "c360_audit_log"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    ts: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow, index=True)
     user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     role: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -80,9 +109,6 @@ class AuditLog(Base):
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (Index("ix_c360_audit_user_action_ts", "user_id", "action", "ts"),)
-
-
-IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def to_ist(dt: datetime | None) -> datetime | None:
@@ -106,8 +132,8 @@ LOGOUT_NOT_TRACKED = "not_tracked"  # sign-in imported from c360_audit_log (befo
 class LoginHistory(Base):
     """One row per sign-in attempt; a successful one is closed when its session ends.
 
-    Times: *_at are UTC (like every other c360_ table); *_at_ist are the same instants in India time,
-    so the table can be checked in a SQL client without converting.
+    Times: like every c360_ table, *_at are India time (ISTDateTime; UTC before 2026-12-19). The *_ist columns
+    are older copies of the same instants in India time, kept for SQL that already uses them.
     """
     __tablename__ = "c360_login_history"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -116,9 +142,9 @@ class LoginHistory(Base):
     role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     result: Mapped[str] = mapped_column(String(32))  # "ok", or why it failed: invalid_credentials, account_locked
     session_digest: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)  # = c360_sessions.token_digest
-    login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    login_at: Mapped[datetime] = mapped_column(ISTDateTime())
     login_at_ist: Mapped[datetime] = mapped_column(DateTime)
-    logout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    logout_at: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
     logout_at_ist: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     logout_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     duration_s: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -132,6 +158,10 @@ class LoginHistory(Base):
 # ------------------------------------------------------- call-quality audits --
 # One row per audited call recording, per auditor. Every table carries auditor_id and every query filters
 # on it (see app.services.qa.QAStore): an auditor can only ever read, change or export their own audits.
+AUDIT_ACTIVE = "Active"  # the current version of an audit (the one every screen shows)
+AUDIT_EDITED = "Edited"  # a submitted version that was later updated (kept for history)
+
+
 class QAAudit(Base):
     __tablename__ = "c360_qa_audits"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -175,11 +205,21 @@ class QAAudit(Base):
     percentage: Mapped[Decimal] = mapped_column(Numeric(5, 2))
     grade: Mapped[str] = mapped_column(String(4))
     audit_date: Mapped[date] = mapped_column(Date)  # India date the audit was submitted
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # One update per audit. Updating does not overwrite: the submitted row becomes status "Edited" (kept as
+    # history, with its own sections/answers) and a NEW row holds the updated audit: status "Active",
+    # original_id = the submitted row's id, update_count = 1 (locked). Every screen and export reads Active rows.
+    update_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(16), default=AUDIT_ACTIVE, server_default=AUDIT_ACTIVE)
+    original_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 1 while Active, NULL once Edited: the unique key (auditor_id, recording_hash, active_slot) then allows
+    # one Active audit per auditor per recording and any number of Edited ones (NULLs never collide).
+    active_slot: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
 
     __table_args__ = (
-        UniqueConstraint("auditor_id", "recording_hash", name="ux_c360_qa_audits_recording"),
+        UniqueConstraint("auditor_id", "recording_hash", "active_slot", name="ux_c360_qa_audits_active"),
+        UniqueConstraint("original_id", name="ux_c360_qa_audits_original"),  # an original is updated once
         Index("ix_c360_qa_audits_auditor_date", "auditor_id", "audit_date"),
     )
 
@@ -209,6 +249,75 @@ class QAAuditAnswer(Base):
     obtained_marks: Mapped[int] = mapped_column(Integer)
 
 
+class QATLName(Base):
+    """A TL name auditors can pick on the audit form. One list shared by all auditors, editable by them.
+
+    Removing a name only hides it (is_active = 0): audits that already name that TL keep it, and adding the same
+    name again brings the row back. name_key = the name lower-cased with single spaces (no duplicates by case).
+    """
+    __tablename__ = "c360_qa_tl_names"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))
+    name_key: Mapped[str] = mapped_column(String(64), unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    added_by: Mapped[str | None] = mapped_column(String(64), nullable=True)  # username; NULL = the starting list
+    created_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
+    removed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
+
+
+class Meta(Base):
+    """Settings of the app database itself, e.g. time_zone = IST once the stored times were converted."""
+    __tablename__ = "c360_meta"
+    k: Mapped[str] = mapped_column(String(64), primary_key=True)
+    v: Mapped[str] = mapped_column(String(255))
+
+
+REMOTE_POOL_SIZE = 6
+# A pooled connection unused for longer than this is pinged before reuse (the tunnel or server may have
+# dropped it). One used more recently is handed out without a ping.
+IDLE_PING_AFTER_S = 20.0
+_SERVER_STATUS_IN_TRANS = 1  # MySQL SERVER_STATUS_IN_TRANS flag
+
+
+def _install_remote_pool_events(engine: Engine, tunnel: "SSHTunnel | None") -> None:
+    """Cheaper replacements for pool_pre_ping and reset-on-return, for the remote (bastion) app DB."""
+
+    def tunnel_gen() -> int:
+        return tunnel.status.reconnects if tunnel is not None else 0
+
+    @event.listens_for(engine, "connect")
+    def _on_connect(dbapi_conn, rec) -> None:  # noqa: ANN001
+        rec.info["tunnel_gen"] = tunnel_gen()
+        rec.info["last_used"] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def _on_checkout(dbapi_conn, rec, proxy) -> None:  # noqa: ANN001
+        # A connection opened before the SSH tunnel reconnected is dead: replace it without a round trip.
+        if rec.info.get("tunnel_gen", tunnel_gen()) != tunnel_gen():
+            raise exc.DisconnectionError("SSH tunnel reconnected since this connection was opened")
+        last = rec.info.get("last_used")
+        if last is None or time.monotonic() - last > IDLE_PING_AFTER_S:
+            try:
+                dbapi_conn.ping(reconnect=False)
+            except Exception as e:  # the pool discards it and checks out (or opens) another
+                raise exc.DisconnectionError("stale pooled connection") from e
+
+    @event.listens_for(engine, "checkin")
+    def _on_checkin(dbapi_conn, rec) -> None:  # noqa: ANN001
+        rec.info["last_used"] = time.monotonic()
+
+    @event.listens_for(engine, "reset")
+    def _on_reset(dbapi_conn, rec, reset_state) -> None:  # noqa: ANN001
+        # Default reset-on-return sends ROLLBACK every time. Skip it when the connection is already clean:
+        # SQLAlchemy closed the transaction itself (rolled back in Connection.close()), or the last command
+        # was a COMMIT/ROLLBACK and the server reports no open transaction.
+        if reset_state.terminate_only or reset_state.transaction_was_reset:
+            return
+        if getattr(dbapi_conn, "server_status", _SERVER_STATUS_IN_TRANS) & _SERVER_STATUS_IN_TRANS:
+            dbapi_conn.rollback()
+
+
 class AppDB:
     def __init__(self, url: str | URL, tunnel: "SSHTunnel | None" = None) -> None:
         self.tunnel = tunnel
@@ -219,14 +328,24 @@ class AppDB:
         if is_sqlite and str(url).startswith("sqlite:///"):
             Path(str(url).removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
         kwargs: dict = {"pool_pre_ping": True}
+        self.pool_size = REMOTE_POOL_SIZE if self.remote else 0
         if is_sqlite:
             kwargs["connect_args"] = {"check_same_thread": False}
         else:
-            kwargs.update(pool_size=3, max_overflow=3, pool_recycle=1800,
+            # Each round trip crosses the bastion, so the two per-checkout extras are dropped:
+            #  * pool_pre_ping (a PING on EVERY checkout) -> ping only a connection that sat idle, see
+            #    _install_remote_pool_events;
+            #  * the pool's ROLLBACK on return after a COMMIT (the connection is already clean).
+            # The pool is big enough that the Super Admin page's parallel requests, the audit writer and the
+            # session sweeper never open overflow connections, each of which costs several round trips.
+            kwargs.update(pool_pre_ping=False, pool_reset_on_return=None, pool_size=REMOTE_POOL_SIZE,
+                          max_overflow=4, pool_recycle=1800,
                           connect_args={"connect_timeout": 10, "read_timeout": 30, "write_timeout": 30})
         self.engine: Engine = create_engine(url, **kwargs)
         if is_sqlite:
             event.listen(self.engine, "connect", _sqlite_pragmas)
+        else:
+            _install_remote_pool_events(self.engine, tunnel)
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
 
     def create_all(self) -> None:
@@ -239,18 +358,64 @@ class AppDB:
         else:
             Base.metadata.create_all(self.engine)
         self._add_missing_columns()
+        self._swap_audit_keys()
+        self._convert_times_to_ist()
         self._create_views()
 
-    def _create_views(self) -> None:
-        """Create the c360_login_daily view if it is missing (never replaced: the work-DB account may lack DROP)."""
+    def _convert_times_to_ist(self) -> None:
+        """Once per database: shift the times written before 2026-12-19 (UTC) to India time.
+
+        Up to then the time columns held UTC; since then they hold India time (ISTDateTime). The marker row
+        c360_meta.time_zone = 'IST' is inserted in the SAME transaction as the shift: a second process starting
+        at the same moment waits on that row and then finds it, so the shift can never run twice. A new, empty
+        database just gets the marker.
+        """
+        cols = [(t.name, c.name) for t in Base.metadata.sorted_tables for c in t.columns
+                if isinstance(c.type, ISTDateTime)]
+        mysql = self.engine.dialect.name == "mysql"
         try:
-            if LOGIN_DAILY_VIEW in inspect(self.engine).get_view_names():
-                return
             with self.engine.begin() as conn:
-                conn.execute(text(LOGIN_DAILY_VIEW_SQL))
-            log.info("App DB: created view %s", LOGIN_DAILY_VIEW)
-        except Exception:  # a convenience for SQL clients only; the app never reads the view
-            log.warning("App DB: could not create view %s", LOGIN_DAILY_VIEW, exc_info=True)
+                try:
+                    conn.execute(text("INSERT INTO c360_meta (k, v) VALUES ('time_zone', 'IST')"))
+                except IntegrityError:
+                    return  # already done
+                n = 0
+                for table, col in cols:
+                    shifted = f"{col} + INTERVAL 330 MINUTE" if mysql else f"datetime({col}, '+330 minutes')"
+                    n += conn.execute(text(f"UPDATE {table} SET {col} = {shifted} WHERE {col} IS NOT NULL")).rowcount
+            if n:
+                log.info("App DB: converted %d stored time(s) from UTC to India time", n)
+        except Exception:
+            log.exception("App DB: converting stored times to India time failed (nothing was changed)")
+            raise
+
+    def _create_views(self) -> None:
+        """Create the views for SQL clients that are missing (never replaced: the work-DB account may lack DROP).
+
+        The *_ist views of 2026-12-19 are dropped: the tables themselves now hold India time.
+        """
+        views = [(LOGIN_DAILY_VIEW, LOGIN_DAILY_VIEW_SQL)]
+        try:
+            existing = set(inspect(self.engine).get_view_names())
+        except Exception:
+            log.warning("App DB: could not list views", exc_info=True)
+            return
+        for name in OBSOLETE_VIEWS & existing:
+            try:
+                with self.engine.begin() as conn:
+                    conn.execute(text(f"DROP VIEW {name}"))
+                log.info("App DB: dropped view %s (the table shows India time itself now)", name)
+            except Exception:
+                log.warning("App DB: could not drop view %s", name, exc_info=True)
+        for name, sql in views:
+            if name in existing:
+                continue
+            try:
+                with self.engine.begin() as conn:
+                    conn.execute(text(sql))
+                log.info("App DB: created view %s", name)
+            except Exception:  # a convenience for SQL clients only; the app never reads the views
+                log.warning("App DB: could not create view %s", name, exc_info=True)
 
     def _add_missing_columns(self) -> None:
         """CREATE TABLE IF NOT EXISTS leaves existing tables as they are: add columns introduced later.
@@ -268,14 +433,50 @@ class AppDB:
             for table, column, ddl in todo:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
                 log.info("App DB: added column %s.%s", table, column)
+                if fill := BACKFILL.get((table, column)):
+                    n = conn.execute(text(fill)).rowcount
+                    log.info("App DB: filled %s.%s on %d existing row(s)", table, column, n)
+
+    def _swap_audit_keys(self) -> None:
+        """2026-12-19: replace the unique key (auditor_id, recording_hash) by (auditor_id, recording_hash,
+        active_slot) + (original_id), so an updated audit can keep its Edited original. Once per database."""
+        insp = inspect(self.engine)
+        if not insp.has_table("c360_qa_audits"):
+            return
+        old = [u for u in insp.get_unique_constraints("c360_qa_audits")
+               if u["column_names"] == ["auditor_id", "recording_hash"]]
+        if self.engine.dialect.name == "mysql":
+            old += [i for i in insp.get_indexes("c360_qa_audits")
+                    if i.get("unique") and i["column_names"] == ["auditor_id", "recording_hash"]]
+        if not old:
+            return
+        if self.engine.dialect.name == "mysql":
+            with self.engine.begin() as conn:
+                conn.execute(text(
+                    f"ALTER TABLE c360_qa_audits DROP INDEX {old[0]['name']}, "
+                    "ADD UNIQUE KEY ux_c360_qa_audits_active (auditor_id, recording_hash, active_slot), "
+                    "ADD UNIQUE KEY ux_c360_qa_audits_original (original_id)"))
+        else:  # SQLite can't drop a table's UNIQUE constraint: rebuild the table (no other table references it)
+            table = QAAudit.__table__
+            with self.engine.begin() as conn:
+                have = {c["name"] for c in insp.get_columns("c360_qa_audits")}
+                cols = ", ".join(c.name for c in table.columns if c.name in have)
+                conn.execute(text("ALTER TABLE c360_qa_audits RENAME TO c360_qa_audits_rebuild"))
+                for ix in table.indexes:
+                    conn.execute(text(f"DROP INDEX IF EXISTS {ix.name}"))
+                table.create(conn)
+                conn.execute(text(f"INSERT INTO c360_qa_audits ({cols}) SELECT {cols} FROM c360_qa_audits_rebuild"))
+                conn.execute(text("DROP TABLE c360_qa_audits_rebuild"))
+        log.info("App DB: c360_qa_audits now keeps updated audits as new versions (unique keys replaced)")
 
     def session(self) -> Session:
         return self.Session()
 
-    def warm(self, n: int = 3) -> None:
+    def warm(self, n: int | None = None) -> None:
         """Open pooled connections up front (each costs several bastion round trips). Remote only."""
         if not self.remote:
             return
+        n = n or self.pool_size
         import threading
         from concurrent.futures import ThreadPoolExecutor
 
@@ -336,8 +537,14 @@ def open_app_db(settings: "Settings") -> AppDB:
 
 
 # MySQL tables, equivalent to the models above (sessions.user_id has no FOREIGN KEY: the account lacks
-# REFERENCES; AuthService already treats a session whose user is gone as invalid). DATETIME values are UTC.
+# REFERENCES; AuthService already treats a session whose user is gone as invalid).
+# DATETIME values are India time (IST, UTC+5:30; see ISTDateTime); before 2026-12-19 they were UTC.
 MYSQL_DDL = (
+    """CREATE TABLE IF NOT EXISTS c360_meta (
+        k VARCHAR(64) NOT NULL,
+        v VARCHAR(255) NOT NULL,
+        PRIMARY KEY (k)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: settings of this database (e.g. time_zone = IST)'""",
     """CREATE TABLE IF NOT EXISTS c360_users (
         id INT NOT NULL AUTO_INCREMENT,
         username VARCHAR(64) NOT NULL,
@@ -420,10 +627,15 @@ MYSQL_DDL = (
         percentage DECIMAL(5,2) NOT NULL,
         grade VARCHAR(4) NOT NULL,
         audit_date DATE NOT NULL,
+        update_count INT NOT NULL DEFAULT 0,
+        status VARCHAR(16) NOT NULL DEFAULT 'Active',
+        original_id INT NULL,
+        active_slot TINYINT NULL DEFAULT 1,
         created_at DATETIME NOT NULL,
         updated_at DATETIME NOT NULL,
         PRIMARY KEY (id),
-        UNIQUE KEY ux_c360_qa_audits_recording (auditor_id, recording_hash),
+        UNIQUE KEY ux_c360_qa_audits_active (auditor_id, recording_hash, active_slot),
+        UNIQUE KEY ux_c360_qa_audits_original (original_id),
         KEY ix_c360_qa_audits_auditor_date (auditor_id, audit_date)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: call-quality audits (one per auditor per recording)'""",
     """CREATE TABLE IF NOT EXISTS c360_qa_audit_sections (
@@ -451,6 +663,18 @@ MYSQL_DDL = (
         PRIMARY KEY (audit_id, question_key),
         KEY ix_c360_qa_audit_answers_auditor_id (auditor_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: Y/N/NA answers and marks of each call-quality audit'""",
+    """CREATE TABLE IF NOT EXISTS c360_qa_tl_names (
+        id INT NOT NULL AUTO_INCREMENT,
+        name VARCHAR(64) NOT NULL,
+        name_key VARCHAR(64) NOT NULL,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        added_by VARCHAR(64) NULL,
+        created_at DATETIME NOT NULL,
+        removed_by VARCHAR(64) NULL,
+        removed_at DATETIME NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY ux_c360_qa_tl_names_key (name_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: TL names on the audit form (shared; auditors add/remove)'""",
     """CREATE TABLE IF NOT EXISTS c360_login_history (
         id INT NOT NULL AUTO_INCREMENT,
         user_id INT NULL,
@@ -496,6 +720,10 @@ FROM (
 ) e
 GROUP BY e.day, e.username"""
 
+# Views of 2026-12-19 that showed the tables in India time; the tables hold India time themselves now.
+OBSOLETE_VIEWS = {"c360_sessions_ist", "c360_users_ist", "c360_login_history_ist", "c360_qa_audits_ist",
+                  "c360_audit_log_ist", "c360_qa_tl_names_ist"}
+
 # Columns added after their table was first created: (table, column, type). Fixed literals, never user input.
 ADDED_COLUMNS = (
     ("c360_qa_audits", "pos_amount", "DECIMAL(15,2) NULL"),  # 2026-12-03
@@ -504,7 +732,17 @@ ADDED_COLUMNS = (
     ("c360_qa_audits", "capability_band", "VARCHAR(16) NULL"),  # 2026-12-03
     ("c360_qa_audits", "fatal", "TINYINT(1) NOT NULL DEFAULT 0"),  # 2026-12-03
     ("c360_users", "last_logout_at", "DATETIME NULL"),  # 2026-12-05
+    ("c360_qa_audits", "update_count", "INT NOT NULL DEFAULT 0"),  # 2026-12-19
+    ("c360_qa_audits", "status", "VARCHAR(16) NOT NULL DEFAULT 'Active'"),  # 2026-12-19
+    ("c360_qa_audits", "original_id", "INT NULL"),  # 2026-12-19
+    ("c360_qa_audits", "active_slot", "TINYINT NULL DEFAULT 1"),  # 2026-12-19
 )
+
+# Run once, right after the column is added: fills it in for the rows that already exist. An audit is created
+# with updated_at = created_at, so a different updated_at means it was already updated (it is then locked).
+BACKFILL = {
+    ("c360_qa_audits", "update_count"): "UPDATE c360_qa_audits SET update_count = 1 WHERE updated_at <> created_at",
+}
 
 # Table names before the c360_ prefix (older SQLite files).
 LEGACY_TABLES = {"users": User, "audit_log": AuditLog}
@@ -530,6 +768,9 @@ def migrate_from(source_url: str, target: AppDB) -> dict[str, int]:
     copied: dict[str, int] = {}
     target.create_all()
     with src.connect() as sc, target.session() as ses:
+        # A source written by this version holds India time (c360_meta.time_zone = IST); an older one holds UTC.
+        src_ist = "c360_meta" in names and sc.execute(
+            text("SELECT v FROM c360_meta WHERE k = 'time_zone'")).scalar() == "IST"
         for model in MIGRATED_MODELS:
             # Read both spellings: a file can hold the old tables plus newer prefixed ones. The prefixed table
             # goes first and keeps its ids (c360_login_history.audit_log_id points at them). Legacy ids can
@@ -549,8 +790,9 @@ def migrate_from(source_url: str, target: AppDB) -> dict[str, int]:
             else:
                 seen = set()
             cols = [c.name for c in model.__table__.columns]
-            utc_cols = {c.name for c in model.__table__.columns if isinstance(c.type, DateTime) and c.type.timezone}
-            local_cols = {c.name for c in model.__table__.columns if isinstance(c.type, DateTime) and not c.type.timezone}
+            # moments (read as UTC from the source file, stored as India time) / plain India wall-clock columns
+            utc_cols = {c.name for c in model.__table__.columns if isinstance(c.type, ISTDateTime)}
+            local_cols = {c.name for c in model.__table__.columns if isinstance(c.type, DateTime)}
             date_cols = {c.name for c in model.__table__.columns if isinstance(c.type, Date)}
             n = 0
             for table in tables:
@@ -577,7 +819,7 @@ def migrate_from(source_url: str, target: AppDB) -> dict[str, int]:
                             continue
                         v = row[c]
                         if c in utc_cols:
-                            v = _aware(v)
+                            v = _aware(v, IST if src_ist else timezone.utc)
                         elif c in local_cols:
                             v = _naive(v)
                         elif c in date_cols and isinstance(v, str) and v:
@@ -614,15 +856,15 @@ def _naive(v):  # noqa: ANN001, ANN202
     return v.replace(tzinfo=None) if isinstance(v, datetime) else v
 
 
-def _aware(v):  # noqa: ANN001, ANN202
-    """SQLite returns naive datetimes (or ISO strings); store them as UTC."""
+def _aware(v, tz: timezone = timezone.utc):  # noqa: ANN001, ANN202
+    """SQLite returns naive datetimes (or ISO strings): they are in `tz` (UTC in files older than 2026-12-19)."""
     if isinstance(v, str) and len(v) >= 19 and v[4] == "-" and v[10] in " T":
         try:
             v = datetime.fromisoformat(v)
         except ValueError:
             return v
     if isinstance(v, datetime) and v.tzinfo is None:
-        return v.replace(tzinfo=timezone.utc)
+        return v.replace(tzinfo=tz)
     return v
 
 

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { SigningOutOverlay } from "@/components/signing-out-overlay";
 import { api, setUnauthorizedHandler } from "@/lib/api";
 import type { User } from "@/lib/types";
 
@@ -49,20 +50,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [queryClient],
   );
 
+  // Sign out takes a moment over the VPN: cover the page right away so the click visibly registered.
+  const [signingOut, setSigningOut] = React.useState<false | "busy" | "retrying">(false);
+  const signingOutRef = React.useRef(false);
+
   const logout = React.useCallback(async () => {
-    // The server must record the sign-out (c360_login_history.logout_at). Retry briefly if it can't be reached
-    // (e.g. the API is restarting); if it still fails, say so instead of pretending the session ended.
-    let confirmed = false;
-    for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
-      try {
-        await api.logout();
-        confirmed = true;
-      } catch {
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500));
+    if (signingOutRef.current) return; // a second click while the first is still in flight
+    signingOutRef.current = true;
+    setSigningOut("busy");
+    try {
+      // The server must record the sign-out (c360_login_history.logout_at). Retry briefly if it can't be reached
+      // (e.g. the API is restarting); if it still fails, say so instead of pretending the session ended.
+      let confirmed = false;
+      for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
+        try {
+          await api.logout();
+          confirmed = true;
+        } catch {
+          if (attempt < 2) {
+            setSigningOut("retrying");
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
       }
+      queryClient.clear();
+      setState({ status: "anonymous", user: null, reason: confirmed ? "logged_out" : "logout_unconfirmed" });
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
     }
-    queryClient.clear();
-    setState({ status: "anonymous", user: null, reason: confirmed ? "logged_out" : "logout_unconfirmed" });
   }, [queryClient]);
 
   const hasPermission = React.useCallback(
@@ -71,7 +87,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value = React.useMemo(() => ({ state, login, logout, hasPermission }), [state, login, logout, hasPermission]);
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      {signingOut && <SigningOutOverlay retrying={signingOut === "retrying"} />}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

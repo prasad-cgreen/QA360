@@ -100,11 +100,12 @@ QUESTIONS: tuple[tuple[Section, Question, str], ...] = tuple(
 )
 QUESTION_KEYS: tuple[str, ...] = tuple(k for _, _, k in QUESTIONS)
 
-# Team leaders selectable on an audit (deduplicated and normalized from the QA team's list).
+# Team leaders selectable on an audit: the STARTING list of a new database (c360_qa_tl_names is filled with it
+# once; after that auditors add and remove names themselves, see app.services.tl_names). The QA team's list of
+# 2026-12-19.
 TL_NAMES: tuple[str, ...] = (
-    "Akash Hivale", "Bhagyashri Jadhav", "Darshan Kadam", "Daulat Tupere", "Gauri Ayare", "Girish Bharda",
-    "Pankaj Roman", "Prashik Dabhade", "Rutik Chaudhari", "Sampat Salve", "Sandeep Kamble", "Sanket Sawant",
-    "Umesh Salunkhe", "Vaibhav Nalavade",
+    "Girish Bharda", "Daulat Tupere", "Sampat Salve", "Umesh Salunkhe", "Rutik Chaudhari", "Vaibhav Nalavade",
+    "Sanket Sawant", "Darshan Kadam", "Akash Hiwale", "Rohit Sarkar", "Kapil Ghag", "Yogesh Sutar",
 )
 
 FATAL, NON_FATAL = "Fatal", "Non-Fatal"

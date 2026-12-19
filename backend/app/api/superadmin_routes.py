@@ -22,6 +22,7 @@ from app.api.routes import LoginBody
 from app.core.errors import ApiError
 from app.db.appdb import User
 from app.services import login_history as login_history_service
+from app.services.auth import PURGE_MIN_INTERVAL_S
 
 router = APIRouter(prefix="/api/superadmin", tags=["superadmin"])
 COOKIE_PATH = "/api/superadmin"
@@ -61,8 +62,7 @@ def login(body: LoginBody, request: Request, response: Response, c: Container = 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request, response: Response, c: Container = Depends(get_container)) -> Response:
     token = request.cookies.get(c.settings.superadmin_cookie_name)
-    user = c.auth.resolve(token, touch=False)
-    ended = c.auth.revoke(token)
+    user, ended = c.auth.sign_out(token)
     if user:
         c.audit.record("logout", user=user, status="ok" if ended else "already_ended", detail="Super Admin portal",
                        **_ctx(request, c))
@@ -92,7 +92,7 @@ def login_history(
 ) -> dict:
     if start and end and start > end:
         raise ApiError(400, "invalid_range", "The start date is after the end date.")
-    c.auth.purge_expired()  # close sessions that already timed out, so none show as active by mistake
+    c.auth.purge_expired(min_interval_s=PURGE_MIN_INTERVAL_S)  # close sessions already past their limit, so none show as active by mistake
     return login_history_service.history(c.appdb, username=username, start=start, end=end,
                                          page=page, page_size=page_size)
 

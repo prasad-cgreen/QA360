@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import io
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 import openpyxl
 import pytest
 
-from app.db.appdb import User
+from sqlalchemy import select
+
+from app.db.appdb import QAAudit, QAAuditAnswer, User
 from app.services import qa_form
 from app.services.qa import today_india
 from tests.conftest import _HASH, login
@@ -103,7 +106,7 @@ def test_score_ranges():
 
 
 def test_tl_names_are_unique_and_normalized():
-    assert len(qa_form.TL_NAMES) == 14
+    assert len(qa_form.TL_NAMES) == 12
     assert qa_form.normalize_tl("  girish   BHARDA ") == "Girish Bharda"
     assert qa_form.normalize_tl("Snehal tupe") is None
 
@@ -191,6 +194,65 @@ def test_full_audit_lifecycle(qa_client):
 
     assert c.delete(f"/api/qa/audits/{other.json()['audit']['id']}").status_code == 204
     assert c.get("/api/qa/audits").json()["total"] == 1
+
+
+def test_an_audit_can_be_updated_only_once(qa_client):
+    c = qa_client
+    login(c, "qa1")
+    _, recs = call_refs(c)
+    sub = body(recs[0]["call_ref"], tl_name="Sampat Salve")
+    a = c.post("/api/qa/audits", json=sub).json()["audit"]
+    assert (a["status"], a["original_id"], a["update_count"], a["can_update"]) == ("Active", None, 0, True)
+
+    first = c.put(f"/api/qa/audits/{a['id']}", json=body(tl_name="Darshan Kadam", answers=all_answers("NA")))
+    assert first.status_code == 200, first.text
+    u = first.json()["audit"]
+    # the update is a NEW record pointing at the submitted one, and it is locked
+    assert u["id"] != a["id"] and u["original_id"] == a["id"]
+    assert (u["status"], u["update_count"], u["can_update"], u["tl_name"]) == ("Active", 1, False, "Darshan Kadam")
+    assert (u["audit_date"], u["account_id"]) == (a["audit_date"], a["account_id"])
+    assert datetime.fromisoformat(u["created_at"]) == datetime.fromisoformat(a["created_at"])  # first submitted
+
+    # a second update is refused, whether sent to the new record or to the original
+    for target in (u["id"], a["id"]):
+        r = c.put(f"/api/qa/audits/{target}", json=body(tl_name="Kapil Ghag"))
+        assert r.status_code in (404, 409), r.text
+    assert c.put(f"/api/qa/audits/{u['id']}", json=body()).json()["error"]["code"] == "update_limit"
+
+    # My Audits, the call's context and the export show only the updated record
+    lst = c.get("/api/qa/audits").json()
+    assert lst["total"] == 1 and [r["id"] for r in lst["rows"]] == [u["id"]]
+    assert c.get(f"/api/qa/audits/{a['id']}").status_code == 404
+    ctx = c.get("/api/qa/context", params={"call_ref": recs[0]["call_ref"]}).json()["existing"]
+    assert (ctx["id"], ctx["can_update"]) == (u["id"], False)
+    exp = c.get("/api/qa/export", params={"start": a["audit_date"], "end": a["audit_date"]})
+    assert exp.headers["x-audit-count"] == "1"
+
+    # …while the database keeps the submitted record, unchanged, as Edited, with its own answers
+    with c.app_state.container.appdb.session() as s:
+        orig = s.get(QAAudit, a["id"])
+        assert (orig.status, orig.active_slot, orig.tl_name, float(orig.percentage)) == ("Edited", None, "Sampat Salve", 100.0)
+        answers = {x.audit_id: x.answer for x in s.scalars(select(QAAuditAnswer).where(
+            QAAuditAnswer.question_key == "opening.greeting"))}
+        assert answers == {a["id"]: "Y", u["id"]: "NA"}
+
+    # re-sending the first submission returns the current version, not a duplicate
+    again = c.post("/api/qa/audits", json=sub)
+    assert again.status_code == 200 and (again.json()["created"], again.json()["audit"]["id"]) == (False, u["id"])
+    assert c.post("/api/qa/audits", json=body(recs[0]["call_ref"])).json()["error"]["code"] == "already_audited"
+
+    # every new audit starts with its own single update
+    b = c.post("/api/qa/audits", json=body(recs[1]["call_ref"])).json()["audit"]
+    assert b["can_update"] is True
+    b2 = c.put(f"/api/qa/audits/{b['id']}", json=body())
+    assert b2.status_code == 200 and b2.json()["audit"]["can_update"] is False
+    assert c.put(f"/api/qa/audits/{b2.json()['audit']['id']}", json=body()).status_code == 409
+
+    # deleting the current version leaves the history; the call can then be audited afresh
+    assert c.delete(f"/api/qa/audits/{u['id']}").status_code == 204
+    assert c.post("/api/qa/audits", json=body(recs[0]["call_ref"])).status_code == 201
+    with c.app_state.container.appdb.session() as s:
+        assert s.get(QAAudit, a["id"]).status == "Edited"
 
 
 def test_validation(qa_client):

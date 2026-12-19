@@ -74,7 +74,8 @@ export function useQAForm(enabled = true) {
     queryKey: ["qa-form"],
     queryFn: api.qaForm,
     enabled,
-    staleTime: Infinity,
+    // The TL list is shared and editable by every auditor: pick up others' changes within a minute.
+    staleTime: 60_000,
     retry: noRetryOnClientErrors,
   });
 }

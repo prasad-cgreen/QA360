@@ -183,10 +183,10 @@ export function MyAuditsPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-[13px]">
+            <table className="w-full min-w-[940px] text-left text-[13px]">
               <thead className="border-b bg-muted/60 text-xs text-muted-foreground">
                 <tr>
-                  {["Audit Date", "Account ID", "Customer", "Agent", "Process", "TL", "Score", "Grade", ""].map((h) => (
+                  {["Audit Date", "Call Date", "Account ID", "Customer", "Agent", "Process", "TL", "Score", "Grade", ""].map((h) => (
                     <th key={h} scope="col" className="px-3 py-2.5 font-medium">{h}</th>
                   ))}
                 </tr>
@@ -195,6 +195,7 @@ export function MyAuditsPage() {
                 {rows.map((r) => (
                   <tr key={r.id} className={cn("hover:bg-muted/40", openId === r.id && "bg-accent/50")}>
                     <td className="whitespace-nowrap px-3 py-2.5">{formatDate(r.audit_date)}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{r.call_date ? formatDate(r.call_date) : "—"}</td>
                     <td className="px-3 py-2.5 font-medium">{r.account_id}</td>
                     <td className="max-w-48 truncate px-3 py-2.5" title={r.customer_name ?? ""}>{r.customer_name ?? "—"}</td>
                     <td className="px-3 py-2.5">

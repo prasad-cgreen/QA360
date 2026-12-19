@@ -80,9 +80,10 @@ class Settings(BaseSettings):
     # Super Admin portal session: its own cookie, sent only to /api/superadmin/*
     superadmin_cookie_name: str = "c360_admin_session"
     session_cookie_secure: bool = True
-    session_idle_minutes: int = 60  # no user activity for this long ends the session (recorded as idle_timeout)
+    # Inactivity does NOT end a session (0 = off). Set > 0 to re-enable an idle timeout (recorded as idle_timeout).
+    session_idle_minutes: int = Field(default=0, ge=0)
     session_sweep_seconds: int = 120  # how often expired sessions are closed and recorded in the background
-    session_absolute_hours: int = 10
+    session_absolute_hours: int = Field(default=8, ge=1)  # every session ends this long after its sign-in, whatever the activity
     ref_ttl_minutes: int = 120
 
     # --- external authentication (Customer360 users table) ---------------------
@@ -117,6 +118,10 @@ class Settings(BaseSettings):
         # working wherever the project lives (the folder was renamed customer360 -> QA360 on 2026-12-05).
         if self.ssh_known_hosts_path and not self.ssh_known_hosts_path.is_absolute():
             self.ssh_known_hosts_path = (BACKEND_DIR.parent / self.ssh_known_hosts_path).resolve()
+        # Same for SSH_PRIVATE_KEY_PATH (e.g. secrets/ssh_key), so the project folder can be moved or copied to
+        # another machine with its key and still work.
+        if self.ssh_private_key_path and not self.ssh_private_key_path.is_absolute():
+            self.ssh_private_key_path = (BACKEND_DIR.parent / self.ssh_private_key_path).resolve()
         if self.data_source == "mysql":
             if self.db_password is None:
                 raise ValueError("DB_PASSWORD is required when DATA_SOURCE=mysql")

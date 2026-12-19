@@ -224,7 +224,13 @@ and exports contain only the caller's audits, and call refs are user-bound. Audi
 (`cgreeninternalworkdb`: `c360_qa_audits`, `c360_qa_audit_sections`, `c360_qa_audit_answers`); the production database
 is only read.
 
-- `GET /api/qa/form`: sections, questions (`key`, `label`, `marks`), answer options, grade bands, `tl_names` (14).
+- `GET /api/qa/form`: sections, questions (`key`, `label`, `marks`), answer options, grade bands, `tl_names` (the
+  current shared TL list, A–Z; starts with 14 names).
+- TL names (`c360_qa_tl_names`, one list shared by all auditors): `GET /api/qa/tl-names`; `POST /api/qa/tl-names`
+  body `{name}` adds a name (201; 200 with `added: false` if it is already listed, any case/spacing; letters, spaces,
+  `.`, `'`, `-` only, 2–64 characters); `DELETE /api/qa/tl-names?name=` takes it off the list (404 if not listed;
+  400 for the last name). Removed names are only hidden: audits that name them keep them and can still be edited
+  with them; adding the name again brings it back. Recorded in the activity log as `qa_tl_add` / `qa_tl_remove`.
 - `GET /api/qa/context?call_ref=`: the Audit Information for a recording (`call_ref` from `GET /api/calls`):
   `call.account_id`, `customer_name` (dossier), `process_name` (`cdr_outcomes.campaign_name`), `employee_id` /
   `agent_name` (`apr_records.agent_id` / `agent_name` for the call date; when the APR has no row, falls back to
@@ -238,6 +244,13 @@ is only read.
   `409 already_audited` (update it instead). Different recordings of one account are separate audits.
 - `GET /api/qa/audits?start=&end=&page=&page_size=` (audit date, inclusive) → `{rows, total, average_percentage, has_more}`.
 - `GET /api/qa/audits/{id}`, `PUT /api/qa/audits/{id}` (same body without `call_ref`), `DELETE /api/qa/audits/{id}`.
+- **One update per audit.** `PUT` does not overwrite: the submitted row is kept as `status = "Edited"` (with its own
+  sections and answers) and the update is stored as a **new** row, `status = "Active"`, `original_id` = the submitted
+  row, `update_count = 1`. The response is that new row (new `id`), with `can_update: false`. Another `PUT`, to either
+  row, is refused: `409 update_limit` (or `404` for the Edited row). Every read (list, context, export, `GET`) and
+  `DELETE` sees only Active rows; Edited rows are history in the database. Each audit row carries `status`,
+  `original_id`, `update_count` and `can_update`. Unique keys: one Active audit per auditor per recording
+  (`auditor_id, recording_hash, active_slot`) and one update per original (`original_id`).
 - `GET /api/qa/export?start=YYYY-MM-DD&end=YYYY-MM-DD` (≤ 1 year, by audit date) → a genuine `.xlsx` in the layout
   of `Quality Audit Sheet November Month 26.xlsx`: merged two-row header, then per audit a 4-row block (marks row,
   Y/N/NA row, data row with the sheet's live formulas for marks, Total Score, %, Grade; blank row). Header

@@ -6,7 +6,7 @@
 | Never write to business DB | `SET SESSION transaction_read_only=ON` on every pooled connection, plus a statement guard (single SELECT/WITH/SHOW/EXPLAIN only, no comments, no `FOR UPDATE`/`INTO OUTFILE`), plus no write code paths | `app/db/business.py` |
 | SQL injection | All values are bound parameters. Identifiers come only from the mapping (regex-validated, checked against `information_schema`, backtick-quoted). Sort and filter accept only whitelisted logical keys. | `mysql_source.py`, `mapping.py` |
 | Secrets | Environment or Docker secrets only. Pydantic `SecretStr`. Never logged or returned. The frontend has no config secrets. | `core/config.py`, `.env.example`, `docker-compose.yml` |
-| Authentication | Local accounts (scrypt hashes, 12+ chars, 3 character classes), server-side sessions (token stored as SHA-256), idle 30 min / absolute 10 h, lockout after 5 failures, constant-time unknown-user path | `services/auth.py`, `core/security.py` |
+| Authentication | Local accounts (scrypt hashes, 12+ chars, 3 character classes), server-side sessions (token stored as SHA-256), fixed 8 h from sign-in with no inactivity logout (SESSION_ABSOLUTE_HOURS / SESSION_IDLE_MINUTES=0), lockout after 5 failures, constant-time unknown-user path | `services/auth.py`, `core/security.py` |
 | SSO | `AuthService.authenticate()` is the single swap point for OIDC/SAML. Roles can map from IdP groups. | `services/auth.py` |
 | RBAC | `agent` (masked PII), `supervisor` (full PII), `auditor` (audit log only), `admin` | `core/security.py` |
 | PII masking | Server-side by PII class (phone `98XXXXX210`, email `r***@domain`, address keeps only the last component). Raw values never reach unauthorized browsers. | `services/masking.py` |

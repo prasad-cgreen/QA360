@@ -303,6 +303,14 @@ export interface QAAuditSummary {
   percentage: number;
   grade: string;
   fatal: boolean;
+  /** times the auditor has updated it since submitting */
+  update_count: number;
+  /** false once it has been updated (an audit can be updated only once) */
+  can_update: boolean;
+  /** "Active" = the current version (the only kind the app lists); "Edited" = superseded, kept as history */
+  status: "Active" | "Edited";
+  /** on an updated audit: the id of the submitted record it replaced */
+  original_id: number | null;
 }
 
 export interface QAAudit extends QAAuditSummary {

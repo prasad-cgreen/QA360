@@ -350,7 +350,7 @@ export function LoginHistoryPanel({ draft = {} }: { draft?: Filters }) {
               value={q.data.totals.auto_logouts}
               icon={Timer}
               tone="warning"
-              hint="Ended by inactivity or session limit"
+              hint="Ended by the 8-hour session limit (or inactivity, in older records)"
             />
             <Stat label="Signed in now" value={q.data.totals.active} icon={Wifi} tone="info" hint="Sessions still open" />
           </div>

@@ -94,7 +94,7 @@ export function LoginPage() {
               <div>
                 <AlertTitle>Session ended</AlertTitle>
                 <AlertDescription>
-                  You were signed out after a period of inactivity, or your session expired. Please sign in again.
+                  Your session ended: sessions last 8 hours from sign-in. Please sign in again.
                 </AlertDescription>
               </div>
             </Alert>
@@ -106,7 +106,7 @@ export function LoginPage() {
                 <AlertTitle>Sign-out not confirmed</AlertTitle>
                 <AlertDescription>
                   The server could not be reached, so your sign-out was not recorded. Your session will end
-                  automatically after 60 minutes of inactivity.
+                  automatically 8 hours after sign-in.
                 </AlertDescription>
               </div>
             </Alert>

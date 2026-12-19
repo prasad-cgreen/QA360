@@ -4,16 +4,19 @@ Designed so an SSO/OIDC provider can replace `authenticate()` later: everything 
 needs a User row with a role.
 
 Every sign-in attempt is also written to c360_login_history; a successful one is closed (logout_at,
-logout_reason, duration) when its session ends: Sign out, idle timeout, absolute expiry, or revocation.
+logout_reason, duration) when its session ends: Sign out, absolute expiry (SESSION_ABSOLUTE_HOURS after
+sign-in), revocation, or, only when SESSION_IDLE_MINUTES > 0, an idle timeout.
 """
 from __future__ import annotations
 
 import logging
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import ApiError
@@ -34,6 +37,10 @@ def _aware(dt: datetime | None) -> datetime | None:
 log = logging.getLogger(__name__)
 
 SESSION_CACHE_TTL_S = 30  # remote app DB only: re-check a session against the DB at most this often
+PURGE_MIN_INTERVAL_S = 30  # remote app DB only: a read of the login history re-sweeps at most this often
+
+# Runs the Customer360 password check alongside the app-DB lockout lookup (independent round trips).
+_auth_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="c360-auth")
 
 # Stored in c360_users.password_hash for externally-authenticated (Customer360) users. It can never match
 # verify_password() (not a valid scrypt string), so such an account can never be signed in via local
@@ -54,6 +61,7 @@ class AuthService:
         # Called with the c360_login_history rows of sessions that ended by timeout or revocation (set by
         # main.py to write a session_timeout / session_revoked entry into the audit log).
         self.on_session_end: Callable[[list[LoginHistory]], None] | None = None
+        self._last_purge = float("-inf")
 
     def _external_enabled(self) -> bool:
         """The main app login authenticates against the Customer360 users table."""
@@ -111,9 +119,14 @@ class AuthService:
         brute force is also limited by IP at the route. The password is never logged or stored."""
         code_input = (username or "").strip()
         now = utcnow()
+        allowed = frozenset(self.s.external_auth_user_types)
+        # The business-DB password check and the app-DB lockout lookup are independent: run them at the same
+        # time (each costs a bastion round trip). A locked account still gets 429 and its result is discarded.
+        pending = _auth_pool.submit(verify_c360_login, self.c360_reader, code_input, password, allowed)  # type: ignore[arg-type]
+        # One app-DB session for the lockout check, the failure count and the mirror update, so the mirror row
+        # is read once per sign-in.
         with self.db.session() as ses:
             existing = ses.scalar(select(User).where(User.username == code_input.lower()))
-            existing_id = existing.id if existing else None
             if existing is not None:
                 locked = _aware(existing.locked_until)
                 if locked and locked > now:
@@ -122,43 +135,41 @@ class AuthService:
                                    f"Too many failed attempts. Try again in about {mins} minute(s).",
                                    retry_after=mins * 60)
 
-        allowed = frozenset(self.s.external_auth_user_types)
-        identity = verify_c360_login(self.c360_reader, code_input, password, allowed)  # type: ignore[arg-type]
-        if identity is None:
-            if existing_id is not None:  # count the failure against the known mirror account
-                with self.db.session() as ses:
-                    u = ses.get(User, existing_id)
-                    if u is not None:
-                        u.failed_logins += 1
-                        if u.failed_logins >= self.s.login_max_failures:
-                            u.locked_until = now + timedelta(minutes=self.s.login_lockout_minutes)
-                            u.failed_logins = 0
-                        ses.commit()
-            raise ApiError(401, "invalid_credentials", "Incorrect username or password.")
-        return self._provision_external(identity, now)
+            identity = pending.result()
+            if identity is None:
+                if existing is not None:  # count the failure against the known mirror account
+                    existing.failed_logins += 1
+                    if existing.failed_logins >= self.s.login_max_failures:
+                        existing.locked_until = now + timedelta(minutes=self.s.login_lockout_minutes)
+                        existing.failed_logins = 0
+                    ses.commit()
+                raise ApiError(401, "invalid_credentials", "Incorrect username or password.")
+            return self._provision_external(identity, now, ses, existing)
 
-    def _provision_external(self, identity: C360Identity, now: datetime) -> User:
+    def _provision_external(self, identity: C360Identity, now: datetime, ses: Session,
+                            known: User | None = None) -> User:
         """Find-or-create the local c360_users mirror for a verified Customer360 auditor and mark it signed
         in. The mirror username is the employee code (what the auditor signs in with). The mirror owns
-        sessions/audits; its password_hash is a sentinel that never verifies locally."""
+        sessions/audits; its password_hash is a sentinel that never verifies locally.
+        `known`: the mirror row already loaded in `ses` for the typed employee code, if any."""
         username = identity.employee_code.strip().lower()
         role = self.s.external_auth_role
-        with self.db.session() as ses:
-            user = ses.scalar(select(User).where(User.username == username))
-            if user is None:
-                user = User(username=username, display_name=identity.name[:128], role=role,
-                            password_hash=EXTERNAL_PASSWORD_HASH, is_active=True, created_at=now)
-                ses.add(user)
-            else:
-                user.display_name = identity.name[:128]  # keep in step with Customer360
-                if user.role != SUPER_ADMIN_ROLE:  # never silently downgrade/upgrade a super admin
-                    user.role = role
-                user.is_active = True
-            user.failed_logins = 0
-            user.locked_until = None
-            user.last_login_at = now
-            ses.commit()
-            return user
+        user = known if known is not None and known.username == username else ses.scalar(
+            select(User).where(User.username == username))
+        if user is None:
+            user = User(username=username, display_name=identity.name[:128], role=role,
+                        password_hash=EXTERNAL_PASSWORD_HASH, is_active=True, created_at=now)
+            ses.add(user)
+        else:
+            user.display_name = identity.name[:128]  # keep in step with Customer360
+            if user.role != SUPER_ADMIN_ROLE:  # never silently downgrade/upgrade a super admin
+                user.role = role
+            user.is_active = True
+        user.failed_logins = 0
+        user.locked_until = None
+        user.last_login_at = now
+        ses.commit()
+        return user
 
     def create_session(self, user: User, ip: str | None, ua: str | None) -> str:
         token = new_session_token()
@@ -175,6 +186,8 @@ class AuthService:
                 login_at=now, login_at_ist=to_ist(now), ip=ip, user_agent=ua or None,
             ))
             ses.commit()
+        if self.db.remote:  # the page's first /auth/me right after sign-in needs no round trip
+            self._cache[digest] = (time.monotonic(), user)
         return token
 
     def record_failed_login(self, username: str, reason: str, ip: str | None, ua: str | None) -> None:
@@ -213,19 +226,33 @@ class AuthService:
                 self._cache[digest] = (time.monotonic(), user)
         return user
 
+    def _idle_limit(self) -> timedelta | None:
+        """The inactivity timeout, or None when it is off (SESSION_IDLE_MINUTES = 0, the default)."""
+        mins = self.s.session_idle_minutes
+        return timedelta(minutes=mins) if mins > 0 else None
+
     def _expiry(self, row: SessionRow) -> tuple[datetime, str]:
-        """When an inactive session stops being valid, and why (whichever limit comes first)."""
-        idle_end = _aware(row.last_seen_at) + timedelta(minutes=self.s.session_idle_minutes)  # type: ignore[operator]
+        """When a session stops being valid, and why: SESSION_ABSOLUTE_HOURS after sign-in, whatever the
+        activity, or earlier after inactivity only if an idle timeout is configured."""
         abs_end = _aware(row.created_at) + timedelta(hours=self.s.session_absolute_hours)  # type: ignore[operator]
+        idle = self._idle_limit()
+        if idle is None:
+            return abs_end, LOGOUT_EXPIRED
+        idle_end = _aware(row.last_seen_at) + idle  # type: ignore[operator]
         return (idle_end, LOGOUT_IDLE) if idle_end <= abs_end else (abs_end, LOGOUT_EXPIRED)
 
     def _resolve_db(self, digest: str, touch: bool = True) -> User | None:
         now = utcnow()
         closed: list[LoginHistory] = []
         with self.db.session() as ses:
-            row = ses.get(SessionRow, digest)
-            if row is None:
+            # Session and its user in one round trip.
+            found = ses.execute(
+                select(SessionRow, User).outerjoin(User, User.id == SessionRow.user_id)
+                .where(SessionRow.token_digest == digest)
+            ).first()
+            if found is None:
                 return None
+            row, user = found
             ends_at, reason = self._expiry(row)
             if now >= ends_at:
                 closed = _close_history(ses, [digest], ends_at, reason)
@@ -233,14 +260,15 @@ class AuthService:
                 ses.commit()
                 self._ended(closed)
                 return None
-            user = ses.get(User, row.user_id)
             if user is None or not user.is_active:
                 closed = _close_history(ses, [digest], now, LOGOUT_REVOKED)
                 ses.delete(row)
                 ses.commit()
                 self._ended(closed)
                 return None
-            if touch and now - _aware(row.last_seen_at) > timedelta(seconds=60):  # type: ignore[operator]  # throttle writes
+            # Activity only matters for an idle timeout; without one, don't spend a write on it.
+            if (touch and self._idle_limit() is not None
+                    and now - _aware(row.last_seen_at) > timedelta(seconds=60)):  # type: ignore[operator]  # throttle writes
                 row.last_seen_at = now
                 ses.commit()
             return user
@@ -257,6 +285,47 @@ class AuthService:
             ses.commit()
         return bool(closed or gone)
 
+    def sign_out(self, token: str | None) -> tuple[User | None, bool]:
+        """Sign out: (the session's user, or None if it had already ended; whether an open session was closed).
+
+        Same outcome as resolve(token, touch=False) followed by revoke(token), but in one app-DB session, and
+        with no session lookup at all when the session was resolved in the last few seconds (it is cached).
+        """
+        if not token or len(token) > 128:
+            return None, False
+        digest = token_digest(token)
+        cached = None
+        if self.db.remote:
+            hit = self._cache.pop(digest, None)
+            if hit and time.monotonic() - hit[0] < SESSION_CACHE_TTL_S:
+                cached = hit[1]
+        else:
+            self._cache.pop(digest, None)
+        now = utcnow()
+        with self.db.session() as ses:
+            user = cached
+            if user is None:
+                found = ses.execute(
+                    select(SessionRow, User).outerjoin(User, User.id == SessionRow.user_id)
+                    .where(SessionRow.token_digest == digest)
+                ).first()
+                if found is None:
+                    return None, False
+                row, user = found
+                ends_at, reason = self._expiry(row)
+                if now >= ends_at or user is None or not user.is_active:  # already over: not a Sign out
+                    if now < ends_at:
+                        ends_at, reason = now, LOGOUT_REVOKED
+                    closed = _close_history(ses, [digest], ends_at, reason)
+                    ses.delete(row)
+                    ses.commit()
+                    self._ended(closed)
+                    return None, False
+            closed = _close_history(ses, [digest], now, LOGOUT_SIGNED_OUT)
+            gone = ses.execute(delete(SessionRow).where(SessionRow.token_digest == digest)).rowcount
+            ses.commit()
+        return user, bool(closed or gone)
+
     def revoke_all_for_user(self, user_id: int, reason: str = LOGOUT_REVOKED) -> None:
         for k in [k for k, (_, u) in self._cache.items() if u.id == user_id]:
             self._cache.pop(k, None)
@@ -267,20 +336,26 @@ class AuthService:
             ses.commit()
         self._ended(closed)
 
-    def purge_expired(self) -> int:
-        """End sessions that are past the idle or absolute limit, and record when they ended.
+    def purge_expired(self, min_interval_s: float = 0) -> int:
+        """End sessions that are past their limit, and record when they ended.
 
         Runs at startup, every SESSION_SWEEP_SECONDS in the background, and before the login history is read,
         so a session whose user simply stopped (browser closed, tab left open) is logged out on time.
+        min_interval_s: with the remote app DB, skip the sweep if one ran this recently (the read path).
         Returns how many sessions were closed.
         """
+        if min_interval_s and self.db.remote and time.monotonic() - self._last_purge < min_interval_s:
+            return 0
+        self._last_purge = time.monotonic()
         now = utcnow()
-        idle_cutoff = now - timedelta(minutes=self.s.session_idle_minutes)
         abs_cutoff = now - timedelta(hours=self.s.session_absolute_hours)
+        due = SessionRow.created_at <= abs_cutoff
+        idle = self._idle_limit()
+        if idle is not None:
+            due = due | (SessionRow.last_seen_at <= now - idle)
         closed: list[LoginHistory] = []
         with self.db.session() as ses:
-            rows = list(ses.scalars(select(SessionRow).where(
-                (SessionRow.last_seen_at <= idle_cutoff) | (SessionRow.created_at <= abs_cutoff))))
+            rows = list(ses.scalars(select(SessionRow).where(due)))
             n = 0
             for row in rows:
                 ends_at, reason = self._expiry(row)
@@ -316,8 +391,10 @@ def _close_history(ses, digests: list[str], ended_at: datetime, reason: str) -> 
     c360_users.last_logout_at. Returns the rows it closed."""
     if not digests:
         return []
-    open_rows = list(ses.scalars(select(LoginHistory).where(
-        LoginHistory.session_digest.in_(digests), LoginHistory.logout_at.is_(None))))
+    # Each open history row with its user, in one round trip (ses.get below then finds the user loaded).
+    open_rows = [h for h, _ in ses.execute(
+        select(LoginHistory, User).outerjoin(User, User.id == LoginHistory.user_id)
+        .where(LoginHistory.session_digest.in_(digests), LoginHistory.logout_at.is_(None))).all()]
     for h in open_rows:
         end = max(ended_at, _aware(h.login_at))  # type: ignore[type-var]
         h.logout_at = end

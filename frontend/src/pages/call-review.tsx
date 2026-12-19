@@ -20,6 +20,7 @@ import {
   SearchX,
   ShieldCheck,
   UserRound,
+  X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -29,7 +30,7 @@ import { Skeleton } from "@/components/ui/misc";
 import { ErrorState, StatusBadge } from "@/components/common";
 import { FieldValueView } from "@/components/customer/field-value";
 import { CUSTOMER_FIELD_ORDER, FIELD_META, LOAN_FIELD_ORDER, orderedKeys } from "@/components/customer/fields";
-import { AuditForm } from "@/components/audit/audit-form";
+import { AuditForm, GradeBadge } from "@/components/audit/audit-form";
 import { ExportExcelButton } from "@/components/audit/export-excel";
 import { AgentPerformanceCard } from "@/components/review/agent-performance";
 import { AudioPlayer } from "@/components/review/audio-player";
@@ -38,7 +39,7 @@ import { useAuth } from "@/context/auth";
 import { SourceTag, SourcesProvider, SourcesToggle, useSources } from "@/context/sources";
 import { useReportDataSource, useSessionData } from "@/context/session-data";
 import { dpdTone, formatDate, formatDateTime, formatMoney, humanize, isEmpty } from "@/lib/format";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { TRANSCRIPT_WAITING, useCalls, useOverview, useQAContext, useQAForm, useTranscript } from "@/lib/queries";
 import { validateQuery } from "@/lib/validation";
 import type {
@@ -68,6 +69,7 @@ function time12(v: FieldValue | undefined): string | null {
 
 /** Stable id of a listed call (call_refs are re-signed on every fetch, so they can't identify a selection). */
 const recKey = (r: CallRecording) => r.key ?? String(r.fields.recording_url);
+type SavedAction = "submitted" | "updated";
 /** An unanswered call listed without a recording: details only. */
 const noRecording = (r: CallRecording | undefined) => r?.has_recording === false;
 
@@ -334,11 +336,16 @@ function SearchCard({ onClear }: { onClear: () => void }) {
   const [error, setError] = React.useState<string | null>(null);
   const qId = React.useId();
   const dId = React.useId();
+  const inputRef = React.useRef<HTMLInputElement>(null);
   const loading = search.status === "loading";
 
   React.useEffect(() => {
-    if (search.status === "idle") setQuery("");
-  }, [search.status]);
+    if (search.status !== "idle") return;
+    setQuery(search.query); // "" after Clear; the same account after an audit update
+    // Ready for the next search: Enter searches the same account again, typing replaces it.
+    inputRef.current?.focus({ preventScroll: true });
+    inputRef.current?.select();
+  }, [search.status, search.query]);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -379,6 +386,7 @@ function SearchCard({ onClear }: { onClear: () => void }) {
             <Search className="pointer-events-none absolute left-3.5 top-1/2 size-[18px] -translate-y-1/2 text-muted-foreground" />
             <input
               id={qId}
+              ref={inputRef}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -823,7 +831,18 @@ function ViewSwitch({ value, onChange }: { value: View; onChange: (v: View) => v
 }
 
 /* ----------------------------------------------------------- audit workspace -- */
-function CallAuditPanel({ selected, infoSlot }: { selected: CallRecording; infoSlot: HTMLElement | null }) {
+/** Back to the top of the page after an audit is saved: smooth, unless the user prefers reduced motion. */
+function scrollToTop() {
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+}
+
+function CallAuditPanel({ selected, infoSlot, onSaved }: {
+  selected: CallRecording;
+  infoSlot: HTMLElement | null;
+  /** an audit was submitted or updated: the page confirms it at the top (and resets after an update) */
+  onSaved?: (audit: QAAudit, action: SavedAction, callKey: string) => void;
+}) {
   const { hasPermission } = useAuth();
   const can = hasPermission("qa_audit");
   const key = recKey(selected);
@@ -852,11 +871,25 @@ function CallAuditPanel({ selected, infoSlot }: { selected: CallRecording; infoS
   const info = ctx.data;
   const c = info.call;
   async function submit(fields: QAAuditFields, existing: QAAudit | null): Promise<QAAudit> {
-    const audit = existing
-      ? (await api.qaUpdate(existing.id, fields)).audit
-      : (await api.qaCreate(selected.call_ref, fields)).audit;
+    let audit: QAAudit;
+    try {
+      audit = existing
+        ? (await api.qaUpdate(existing.id, fields)).audit
+        : (await api.qaCreate(selected.call_ref, fields)).audit;
+    } catch (err) {
+      // Already updated (e.g. from another tab): reload it so the form shows it locked.
+      if (err instanceof ApiError && err.code === "update_limit")
+        void qc.invalidateQueries({ queryKey: ["qa-context", key] });
+      throw err;
+    }
     qc.setQueryData<QAContext>(["qa-context", key], (old) => (old ? { ...old, existing: audit } : old));
     void qc.invalidateQueries({ queryKey: ["qa-audits"] });
+    // After the form has finished its own success handling (UI only: nothing is deleted): an update hands over
+    // to the page, which resets for the next audit; either way the page goes back to the top.
+    window.setTimeout(() => {
+      onSaved?.(audit, existing ? "updated" : "submitted", key);
+      scrollToTop();
+    }, 0);
     return audit;
   }
   return (
@@ -896,6 +929,7 @@ function AuditWorkspace({
   selected,
   onSelect,
   loading,
+  onSaved,
 }: {
   calls: CallsResponse | undefined;
   /** the calls of the chosen category (Answered / Unanswered), with or without a recording */
@@ -906,6 +940,7 @@ function AuditWorkspace({
   selected: CallRecording | undefined;
   onSelect: (key: string) => void;
   loading: boolean;
+  onSaved?: (audit: QAAudit, action: SavedAction, callKey: string) => void;
 }) {
   const selId = React.useId();
   const { hasPermission } = useAuth();
@@ -1029,7 +1064,7 @@ function AuditWorkspace({
             </p>
           </div>
         ) : selected ? (
-          <CallAuditPanel selected={selected} infoSlot={infoSlot} />
+          <CallAuditPanel selected={selected} infoSlot={infoSlot} onSaved={onSaved} />
         ) : (
           <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center">
             <ShieldCheck className="size-8 text-muted-foreground" />
@@ -1045,7 +1080,7 @@ function AuditWorkspace({
 }
 
 export function CallReviewPage() {
-  const { search, clearSearch, range } = useSessionData();
+  const { search, clearSearch, clearResults, range } = useSessionData();
   const resp = search.response;
   const customers = resp?.results ?? [];
   const [custIdx, setCustIdx] = React.useState(0);
@@ -1093,6 +1128,26 @@ export function CallReviewPage() {
   const selected = recs?.find((r) => recKey(r) === selKey);
   const [view, setView] = React.useState<View>("review");
 
+  // Every saved audit is confirmed at the top of the page (the page scrolls there after saving). After an UPDATE
+  // the results and the form also close so the next record can be audited straight away; the account number and
+  // the call dates stay filled in, and the Audit tab stays chosen. Only the screen resets: the audit, My Audits
+  // and the sign-in stay as they are.
+  const [saved, setSaved] = React.useState<{ audit: QAAudit; action: SavedAction; callKey: string } | null>(null);
+  const onSaved = React.useCallback((audit: QAAudit, action: SavedAction, callKey: string) => {
+    setSaved({ audit, action, callKey });
+    if (action === "updated") {
+      setSelKey(null);
+      clearResults();
+    }
+  }, [clearResults]);
+  React.useEffect(() => {
+    if (search.status === "loading") setSaved(null); // the next search has started
+  }, [search.status]);
+  React.useEffect(() => {
+    // another call picked after a submit: that confirmation no longer belongs to what's on screen
+    setSaved((s) => (s?.action === "submitted" && selKey !== null && s.callKey !== selKey ? null : s));
+  }, [selKey]);
+
   const found = search.status === "success" && resp && (customers.length > 0 || resp.account_only);
   const name = ov.data
     ? isEmpty(ov.data.customer.fields.name) ? "Name unavailable" : String(ov.data.customer.fields.name)
@@ -1109,6 +1164,26 @@ export function CallReviewPage() {
       </header>
 
       <SearchCard onClear={clearSearch} />
+
+      {saved && (
+        <div role="status" className="flex flex-wrap items-center gap-2.5 rounded-lg border border-success/30 bg-success-soft px-4 py-3 text-[13px] text-success">
+          <CheckCircle2 className="size-4 shrink-0" />
+          <span>
+            Audit of account <strong>{saved.audit.account_id}</strong> {saved.action} —{" "}
+            {saved.audit.percentage.toFixed(2)}%
+          </span>
+          <GradeBadge grade={saved.audit.grade} />
+          <span className="text-success/80">
+            {saved.action === "updated"
+              ? "Saved in My Audits. Press Search to audit another call, or enter the next account."
+              : `Saved in My Audits as audit #${saved.audit.id}. You can update it once from the form below.`}
+          </span>
+          <button type="button" onClick={() => setSaved(null)} aria-label="Dismiss"
+            className="ml-auto cursor-pointer rounded p-1 hover:bg-success/10">
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
 
       {search.status === "idle" && (
         <StateCard icon={<Search />} title="Start with a loan account"
@@ -1167,7 +1242,8 @@ export function CallReviewPage() {
           ) : (
             <div id="view-panel-audit" role="tabpanel" aria-labelledby="view-tab-audit">
               <AuditWorkspace calls={calls.data} recs={recs} counts={counts} category={category} onCategory={setCategory}
-                selected={selected} onSelect={setSelKey} loading={!!callsRef && calls.isPending} />
+                selected={selected} onSelect={setSelKey} loading={!!callsRef && calls.isPending}
+                onSaved={onSaved} />
             </div>
           )}
           {calls.data?.truncated && (

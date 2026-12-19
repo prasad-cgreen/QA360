@@ -6,15 +6,21 @@ from datetime import timedelta
 from sqlalchemy import select, text, update
 
 from app.db.appdb import (
-    LOGOUT_IDLE, LOGOUT_NOT_TRACKED, LOGOUT_SIGNED_OUT, LOGOUT_USER_DELETED, AppDB, AuditLog, LoginHistory, QAAudit,
+    LOGOUT_EXPIRED, LOGOUT_IDLE, LOGOUT_NOT_TRACKED, LOGOUT_SIGNED_OUT, LOGOUT_USER_DELETED, AppDB, AuditLog, LoginHistory, QAAudit,
     SessionRow, User, migrate_from, to_ist, utcnow,
 )
 from app.services.login_history import import_from_audit_log
-from tests.conftest import login, superadmin_login
+from tests.conftest import PASSWORD, login, superadmin_login
 
 
 def _db(client) -> AppDB:  # noqa: ANN001
     return client.app_state.container.appdb
+
+
+def _enable_idle_timeout(client, minutes: int = 60) -> int:  # noqa: ANN001
+    """The idle timeout is off by default (SESSION_IDLE_MINUTES=0); these tests cover it when configured."""
+    client.app_state.container.settings.session_idle_minutes = minutes
+    return minutes
 
 
 def _history(client, username: str) -> list[LoginHistory]:  # noqa: ANN001
@@ -44,9 +50,9 @@ def test_failed_logins_are_stored(client):
 
 
 def test_idle_session_is_closed_at_the_time_it_expired(client):
+    idle = _enable_idle_timeout(client)
     login(client, "agent1")
     db = _db(client)
-    idle = client.app_state.container.settings.session_idle_minutes
     seen = utcnow() - timedelta(minutes=idle + 5)
     with db.session() as s:  # signed in 1 h ago, last active idle+5 min ago
         s.execute(update(SessionRow).values(last_seen_at=seen, created_at=seen - timedelta(hours=1)))
@@ -56,10 +62,11 @@ def test_idle_session_is_closed_at_the_time_it_expired(client):
     [h] = _history(client, "agent1")
     assert h.logout_reason == LOGOUT_IDLE
     expected = seen + timedelta(minutes=idle)
-    assert abs((h.logout_at.replace(tzinfo=None) - expected.replace(tzinfo=None)).total_seconds()) < 1
+    assert abs((h.logout_at - expected).total_seconds()) < 1
 
 
 def test_abandoned_sessions_are_closed_before_listing(client):
+    _enable_idle_timeout(client)
     login(client, "agent1")
     with _db(client).session() as s:
         s.execute(update(SessionRow).values(last_seen_at=utcnow() - timedelta(hours=2)))
@@ -180,13 +187,14 @@ def test_sign_out_sets_last_logout_at_and_is_audited(client):
     [h] = _history(client, "agent1")
     u = _user(client, "agent1")
     assert h.logout_reason == LOGOUT_SIGNED_OUT and u.last_logout_at is not None
-    assert u.last_logout_at.replace(tzinfo=None) == h.logout_at.replace(tzinfo=None)
+    assert u.last_logout_at == h.logout_at
     with _db(client).session() as s:
         [a] = s.scalars(select(AuditLog).where(AuditLog.action == "logout")).all()
     assert a.username == "agent1" and a.status == "ok"
 
 
 def test_sign_out_after_the_session_ended_is_still_recorded(client):
+    _enable_idle_timeout(client)
     login(client, "agent1")
     token = client.cookies.get("c360_session")
     with _db(client).session() as s:  # the session timed out meanwhile
@@ -206,7 +214,37 @@ def test_sign_out_after_the_session_ended_is_still_recorded(client):
     assert h.logout_reason == LOGOUT_IDLE  # the timeout stays the recorded end
 
 
+def test_sign_out_of_a_session_past_its_8_hours_records_the_expiry(client):
+    login(client, "agent1")
+    signed_in = utcnow() - timedelta(hours=9)
+    with _db(client).session() as s:  # over its limit, but the background sweep hasn't closed it yet
+        s.execute(update(SessionRow).values(created_at=signed_in, last_seen_at=signed_in))
+        s.execute(update(LoginHistory).values(login_at=signed_in))
+        s.commit()
+    assert client.post("/api/auth/logout").status_code == 204
+    [h] = _history(client, "agent1")
+    assert h.logout_reason == LOGOUT_EXPIRED  # not counted as a Sign out
+    with _db(client).session() as s:
+        assert s.scalars(select(SessionRow)).all() == []
+        [a] = s.scalars(select(AuditLog).where(AuditLog.action == "logout")).all()
+    assert a.status == "no_session"
+
+
+def test_sign_out_uses_the_cached_session_with_the_remote_db(client, monkeypatch):
+    monkeypatch.setattr(_db(client), "remote", True)  # sessions are cached in memory for the remote DB
+    login(client, "agent1")
+    assert client.get("/api/auth/me").status_code == 200  # now cached
+    assert client.post("/api/auth/logout").status_code == 204
+    [h] = _history(client, "agent1")
+    assert h.logout_reason == LOGOUT_SIGNED_OUT
+    with _db(client).session() as s:
+        assert s.scalars(select(SessionRow)).all() == []
+    assert client.app_state.container.auth._cache == {}
+    assert client.get("/api/auth/me").status_code == 401  # the token no longer works
+
+
 def test_background_requests_do_not_count_as_activity(client):
+    _enable_idle_timeout(client)
     login(client, "agent1")
     old = utcnow() - timedelta(minutes=10)
     with _db(client).session() as s:
@@ -215,12 +253,53 @@ def test_background_requests_do_not_count_as_activity(client):
     assert client.get("/api/system/status", headers={"X-C360-Background": "1"}).status_code == 200
     with _db(client).session() as s:
         seen = s.scalar(select(SessionRow.last_seen_at))
-    assert abs((seen.replace(tzinfo=None) - old.replace(tzinfo=None)).total_seconds()) < 1
+    assert abs((seen - old).total_seconds()) < 1
     assert client.get("/api/system/status").status_code == 200  # a real request does
     with _db(client).session() as s:
-        assert s.scalar(select(SessionRow.last_seen_at)).replace(tzinfo=None) > old.replace(tzinfo=None)
+        assert s.scalar(select(SessionRow.last_seen_at)) > old
 
 
-def test_idle_timeout_is_60_minutes_by_default():
+def test_sessions_last_8_hours_with_no_idle_timeout_by_default():
     from app.core.config import Settings
-    assert Settings(_env_file=None, app_secret_key="x" * 40).session_idle_minutes == 60
+    s = Settings(_env_file=None, app_secret_key="x" * 40)
+    assert s.session_idle_minutes == 0 and s.session_absolute_hours == 8
+
+
+def test_inactivity_does_not_end_a_session(client):
+    login(client, "agent1")
+    long_ago = utcnow() - timedelta(hours=7)
+    with _db(client).session() as s:  # signed in 7 h ago and not active since
+        s.execute(update(SessionRow).values(last_seen_at=long_ago, created_at=long_ago))
+        s.commit()
+    assert client.app_state.container.auth.purge_expired() == 0
+    assert client.get("/api/auth/me").status_code == 200
+    [h] = _history(client, "agent1")
+    assert h.logout_at is None and h.logout_reason is None
+
+
+def test_session_ends_8_hours_after_sign_in_even_when_active(client):
+    login(client, "agent1")
+    signed_in = utcnow() - timedelta(hours=8, minutes=1)
+    with _db(client).session() as s:  # active a moment ago, but signed in just over 8 h ago
+        s.execute(update(SessionRow).values(created_at=signed_in, last_seen_at=utcnow()))
+        s.execute(update(LoginHistory).values(login_at=signed_in))
+        s.commit()
+    assert client.get("/api/auth/me").status_code == 401
+    [h] = _history(client, "agent1")
+    assert h.logout_reason == LOGOUT_EXPIRED
+    expected = signed_in + timedelta(hours=8)
+    assert abs((h.logout_at - expected).total_seconds()) < 1
+
+
+def test_new_sign_in_starts_a_fresh_8_hour_session(client):
+    r = client.post("/api/auth/login", json={"username": "agent1", "password": PASSWORD})
+    assert "max-age=28800" in r.headers["set-cookie"].lower()  # the cookie also lasts 8 h
+    with _db(client).session() as s:  # the first session is now past its 8 h
+        s.execute(update(SessionRow).values(created_at=utcnow() - timedelta(hours=9)))
+        s.commit()
+    assert client.get("/api/auth/me").status_code == 401
+    login(client, "agent1")  # signing in again: a new session, timed from now
+    assert client.get("/api/auth/me").status_code == 200
+    with _db(client).session() as s:
+        [row] = s.scalars(select(SessionRow)).all()
+    assert (utcnow() - row.created_at).total_seconds() < 60

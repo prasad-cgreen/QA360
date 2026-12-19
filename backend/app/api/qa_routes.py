@@ -57,9 +57,40 @@ class CreateAuditBody(AuditFields):
 
 
 @router.get("/form")
-def form(_: User = Depends(QA)) -> dict:
+async def form(_: User = Depends(QA), c: Container = Depends(get_container)) -> dict:
     """The questionnaire (sections, questions, marks), TL names and grade bands."""
-    return qa_form.form_json()
+    return {**qa_form.form_json(), "tl_names": await run_in_threadpool(c.qa.tl_names.names)}
+
+
+# ------------------------------------------------------------ TL names --
+# One list for all auditors (c360_qa_tl_names): any auditor can add a TL or take one off the list.
+class TLNameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/tl-names")
+async def tl_names(_: User = Depends(QA), c: Container = Depends(get_container)) -> dict:
+    return {"tl_names": await run_in_threadpool(c.qa.tl_names.names, True)}
+
+
+@router.post("/tl-names")
+async def add_tl_name(body: TLNameBody, request: Request, response: Response, user: User = Depends(QA),
+                      c: Container = Depends(get_container)) -> dict:
+    _limit(c, user, request, "tl", 20)
+    name, added = await run_in_threadpool(c.qa.tl_names.add, user, body.name)
+    if added:
+        response.status_code = 201
+        c.audit.record("qa_tl_add", user=user, detail=f"TL name added: {name}", **_ctx(request, c))
+    return {"name": name, "added": added, "tl_names": await run_in_threadpool(c.qa.tl_names.names)}
+
+
+@router.delete("/tl-names")
+async def remove_tl_name(request: Request, name: str = Query(min_length=1, max_length=128), user: User = Depends(QA),
+                         c: Container = Depends(get_container)) -> dict:
+    _limit(c, user, request, "tl", 20)
+    removed = await run_in_threadpool(c.qa.tl_names.remove, user, name)
+    c.audit.record("qa_tl_remove", user=user, detail=f"TL name removed: {removed}", **_ctx(request, c))
+    return {"name": removed, "tl_names": await run_in_threadpool(c.qa.tl_names.names)}
 
 
 @router.get("/context")
@@ -110,7 +141,8 @@ async def update_audit(audit_id: int, body: AuditFields, request: Request, user:
                        c: Container = Depends(get_container)) -> dict:
     _limit(c, user, request, "write", 30)
     audit = await run_in_threadpool(c.qa.update, user, audit_id, body.to_input())
-    c.audit.record("qa_update", user=user, detail=f"audit #{audit_id}: {audit['percentage']:.2f}% {audit['grade']}",
+    c.audit.record("qa_update", user=user,
+                   detail=f"audit #{audit_id} → #{audit['id']}: {audit['percentage']:.2f}% {audit['grade']}",
                    target=audit["account_id"], result_count=1, **_ctx(request, c))
     return {"audit": audit}
 
