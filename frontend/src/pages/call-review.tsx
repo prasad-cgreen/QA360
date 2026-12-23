@@ -1028,7 +1028,9 @@ function AuditWorkspace({
                     { label: "Start Time", value: text(f!.call_start_time), source: "cdr_outcomes.call_start_time" },
                     { label: "Answer Duration", value: text(f!.answer_duration), source: "cdr_outcomes.answer_duration" },
                     { label: "Call Status", value: <StatusBadge value={f!.call_status} />, source: "cdr_outcomes.call_status" },
+                    { label: "Hangup Cause", value: text(f!.hangup_cause), source: "cdr_outcomes.hangup_cause" },
                     { label: "Disposition", value: text(f!.disposition_name), source: "cdr_outcomes.disposition_name" },
+                    { label: "Disposition Note", value: text(f!.disposition_note), source: "cdr_outcomes.disposition_note" },
                     { label: "Campaign", value: text(f!.campaign_name), source: "cdr_outcomes.campaign_name" },
                   ]} />
                 </div>

@@ -61,12 +61,13 @@ CALL_FIELDS: tuple[CallField, ...] = (
     CallField("campaign_name", "Campaign"),
     CallField("list_name", "List Name"),
     CallField("call_status", "Call Status", "status"),
+    CallField("hangup_cause", "Hangup Cause"),  # dialer's hangup cause, e.g. "Normal Clearing"
     CallField("disposition_code", "Disposition Code"),
     CallField("disposition_name", "Disposition"),
     CallField("sub_disposition_code", "Sub-disposition Code"),
     CallField("sub_disposition_name", "Sub-disposition"),
-    CallField("wrap_up_duration_dcold", "Wrap-up Duration (DC Old)", "duration"),
     CallField("disposition_note", "Disposition Note", "long_text"),
+    CallField("wrap_up_duration_dcold", "Wrap-up Duration (DC Old)", "duration"),
     CallField("call_start_date", "Call Date", "date"),  # the column the date filter applies to
     CallField("call_start_time", "Start Time", "duration"),
     CallField("answer_duration", "Answer Duration", "duration"),

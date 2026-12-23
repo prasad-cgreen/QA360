@@ -170,6 +170,7 @@ class MockDataSource:
                     "connected_to_agent": rng.choice(_AGENTS) if answered else None,
                     "campaign_name": "Mock Collections Campaign", "list_name": "MOCK_LIST",
                     "call_status": "Answered" if answered else rng.choice(["Unanswered", "Missed"]),
+                    "hangup_cause": "Normal Clearing" if answered else "Normal unspecified",
                     "disposition_code": "PTP" if answered else "RNR",
                     "disposition_name": "Promise to Pay" if answered else "Ringing No Response",
                     "sub_disposition_code": "PTP-W" if answered else None,
