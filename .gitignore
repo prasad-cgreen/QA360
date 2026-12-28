@@ -19,3 +19,6 @@ backend/verify_password_local.py
 
 # local DB backups (contain production data)
 backups/
+
+# Editor settings
+.vscode/
