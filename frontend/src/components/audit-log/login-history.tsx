@@ -81,7 +81,7 @@ function Ended({ r }: { r: LoginHistoryRow }) {
   return <Badge variant={m?.tone ?? "neutral"}>{m?.label ?? r.logout_reason ?? "—"}</Badge>;
 }
 
-const STAT_TONES = {
+export const STAT_TONES = {
   success: { icon: "bg-success-soft text-success", bar: "bg-success" },
   danger: { icon: "bg-danger-soft text-destructive", bar: "bg-destructive" },
   info: { icon: "bg-info-soft text-info", bar: "bg-info" },
@@ -89,7 +89,8 @@ const STAT_TONES = {
   primary: { icon: "bg-primary/10 text-primary", bar: "bg-primary" },
 } as const;
 
-function Stat({
+/** Stat card of the Super Admin portal (also used by the QA Admin panel). */
+export function Stat({
   label,
   value,
   hint,
@@ -97,7 +98,7 @@ function Stat({
   tone,
 }: {
   label: string;
-  value: number;
+  value: React.ReactNode;
   hint: string;
   icon: React.ComponentType<{ className?: string }>;
   tone: keyof typeof STAT_TONES;

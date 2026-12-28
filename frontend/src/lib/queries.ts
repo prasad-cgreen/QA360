@@ -91,6 +91,25 @@ export function useQAContext(callRef: string | null | undefined, recordingKey: s
   });
 }
 
+export function useAdminSummary(range: CallRange) {
+  const params = range ? { start: range.from, end: range.to } : {};
+  return useQuery({
+    queryKey: ["admin-summary", params],
+    queryFn: () => api.adminSummary(params),
+    placeholderData: keepPreviousData,
+    retry: noRetryOnClientErrors,
+  });
+}
+
+export function useAdminAudits(params: { start?: string; end?: string; auditor_id?: number; page: number; page_size: number }) {
+  return useQuery({
+    queryKey: ["admin-audits", params],
+    queryFn: () => api.adminAudits(params),
+    placeholderData: keepPreviousData,
+    retry: noRetryOnClientErrors,
+  });
+}
+
 export function useQAAudits(params: { start?: string; end?: string; page: number; page_size: number }) {
   return useQuery({
     queryKey: ["qa-audits", params],

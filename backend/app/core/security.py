@@ -26,15 +26,20 @@ def _unb64(s: str) -> bytes:
 # The ACCESS audit log, every user's login/logout history and system status (view_audit) belong to the separate
 # Super Admin portal (/superadmin, /api/superadmin/*) and the `super_admin` role only. A super_admin account
 # signs in ONLY there (never to the regular app), and regular accounts can never sign in there.
+# `qa_admin` is the head of the QA team: a QA auditor who also has the QA Admin panel (qa_admin: every auditor's
+# audits, performance and exports). Only employee codes listed in QA_ADMIN_EMPLOYEE_CODES get this role, and the
+# list is checked again on every admin request (app.api.deps.current_qa_admin).
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "agent": frozenset({"search", "view_customer"}),
     "supervisor": frozenset({"search", "view_customer", "view_pii"}),
     "auditor": frozenset(),
     "qa_auditor": frozenset({"search", "view_customer", "qa_audit"}),
+    "qa_admin": frozenset({"search", "view_customer", "qa_audit", "qa_admin"}),
     "admin": frozenset({"search", "view_customer", "view_pii", "manage_users", "qa_audit"}),
     "super_admin": frozenset({"view_audit"}),
 }
 SUPER_ADMIN_ROLE = "super_admin"
+QA_ADMIN_ROLE = "qa_admin"
 ROLES = tuple(ROLE_PERMISSIONS)
 
 

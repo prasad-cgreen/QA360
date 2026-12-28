@@ -33,7 +33,7 @@ function weekOf(day: string): { from: string; to: string } {
   return { from: iso(monday), to: iso(sunday) };
 }
 
-function saveBlob(blob: Blob, filename: string) {
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

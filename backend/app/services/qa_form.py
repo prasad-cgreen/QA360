@@ -115,6 +115,7 @@ _BAND_LOW = {b: Decimal(b.split("–")[0]) for b in SCORE_BANDS}
 GRADE_BANDS: tuple[tuple[Decimal, str], ...] = (
     (Decimal("0.9"), "A+"), (Decimal("0.8"), "A"), (Decimal("0.7"), "B"), (Decimal("0.6"), "C"),
 )
+GRADES: tuple[str, ...] = (*(g for _, g in GRADE_BANDS), "D")  # best first: A+, A, B, C, D
 
 assert TOTAL_MARKS == 100, TOTAL_MARKS  # the sheet's "%" column divides by 100
 assert len(QUESTION_KEYS) == len(set(QUESTION_KEYS)) == 30

@@ -10,6 +10,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Dev server only: also answer when opened through a VS Code port-forwarding tunnel (*.devtunnels.ms).
+    allowedHosts: [".devtunnels.ms"],
     proxy: {
       "/api": { target: process.env.VITE_API_PROXY ?? "http://127.0.0.1:8000", changeOrigin: false },
     },

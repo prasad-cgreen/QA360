@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import ApiError
-from app.core.security import SUPER_ADMIN_ROLE, DUMMY_HASH, new_session_token, token_digest, verify_password
+from app.core.security import QA_ADMIN_ROLE, SUPER_ADMIN_ROLE, DUMMY_HASH, new_session_token, token_digest, verify_password
 from app.db.appdb import (
     LOGOUT_EXPIRED, LOGOUT_IDLE, LOGOUT_REVOKED, LOGOUT_SIGNED_OUT, AppDB, LoginHistory, SessionRow, User, to_ist,
     utcnow,
@@ -153,7 +153,8 @@ class AuthService:
         sessions/audits; its password_hash is a sentinel that never verifies locally.
         `known`: the mirror row already loaded in `ses` for the typed employee code, if any."""
         username = identity.employee_code.strip().lower()
-        role = self.s.external_auth_role
+        # The QA head(s) listed in QA_ADMIN_EMPLOYEE_CODES get the QA Admin panel too; everyone else is an auditor.
+        role = QA_ADMIN_ROLE if username in self.s.qa_admin_codes else self.s.external_auth_role
         user = known if known is not None and known.username == username else ses.scalar(
             select(User).where(User.username == username))
         if user is None:

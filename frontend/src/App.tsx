@@ -8,6 +8,7 @@ import { useAuth } from "@/context/auth";
 import { LoginPage } from "@/pages/login";
 import { CallReviewPage } from "@/pages/call-review";
 import { MyAuditsPage } from "@/pages/my-audits";
+import { QAAdminPage } from "@/pages/qa-admin";
 import { SuperAdminPortal } from "@/pages/superadmin";
 
 function FullPageLoader() {
@@ -95,8 +96,17 @@ export default function App() {
             </RequirePermission>
           }
         />
+        {/* QA Admin panel: the head of the QA team only (the API checks it again on every call) */}
+        <Route
+          path="/admin"
+          element={
+            <RequirePermission permission="qa_admin">
+              <QAAdminPage />
+            </RequirePermission>
+          }
+        />
         {/* Monitoring moved to the Super Admin portal (/superadmin); not part of the regular app */}
-        {["/admin", "/audit", "/status"].map((p) => (
+        {["/audit", "/status"].map((p) => (
           <Route key={p} path={p} element={<Navigate to="/" replace />} />
         ))}
         <Route

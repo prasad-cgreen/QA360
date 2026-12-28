@@ -255,3 +255,20 @@ is only read.
   of `Quality Audit Sheet November Month 26.xlsx`: merged two-row header, then per audit a 4-row block (marks row,
   Y/N/NA row, data row with the sheet's live formulas for marks, Total Score, %, Grade; blank row). Header
   `X-Audit-Count` gives the number of audits.
+
+## QA Admin panel (`/api/admin`, the head of the QA team only)
+
+Same sign-in as the auditors (employee code + password). An account gets role `qa_admin` when its employee code is
+listed in `QA_ADMIN_EMPLOYEE_CODES`; every call checks the role **and** the list, so anyone else (other auditors
+included) gets `403 forbidden`, logged as `access_denied`. Read-only; only current (`Active`) audits.
+
+- `GET /api/admin/auditors` → `{auditors: [{id, username, name, active}]}`: every QA account, plus anyone with audits.
+- `GET /api/admin/summary?start=&end=` (audit date, inclusive; both or neither) → `{total, average_percentage, fatal,
+  auditors_with_audits, auditors: [{id, username, name, audits, average_percentage, fatal, grades: {"A+", "A", "B",
+  "C", "D"}, first_audit_date, last_audit_date, is_head}]}`. The QA head (`is_head: true`, from
+  `QA_ADMIN_EMPLOYEE_CODES`) is listed first, then the other auditors by most audits. Logged as `admin_view`.
+- `GET /api/admin/audits?start=&end=&auditor_id=&page=&page_size=` → like `GET /api/qa/audits`, every auditor's
+  rows (or one auditor's) with `auditor_id`, `auditor_username`, `auditor_name`.
+- `GET /api/admin/export?start=YYYY-MM-DD&end=YYYY-MM-DD[&auditor_id=]` → the same `.xlsx` as `GET /api/qa/export`
+  (same builder, same layout; the "QA Name" column tells auditors apart), for one auditor or all auditors combined.
+  ≤ 1 year. `X-Audit-Count` header. Logged as `admin_export`.

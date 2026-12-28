@@ -1,4 +1,7 @@
 import type {
+  AdminAuditor,
+  AdminAuditsResponse,
+  AdminSummary,
   AuditResponse,
   LoginHistoryResponse,
   PortalUser,
@@ -281,4 +284,13 @@ export const api = {
   qaList: (params: { start?: string; end?: string; page: number; page_size: number }) =>
     request<QAListResponse>("/qa/audits", { params }),
   qaExport: (start: string, end: string) => download("/qa/export", { start, end }),
+
+  // QA Admin panel (the head of the QA team only; the server checks it on every call)
+  adminAuditors: () => request<{ auditors: AdminAuditor[] }>("/admin/auditors"),
+  adminSummary: (params: { start?: string; end?: string }) => request<AdminSummary>("/admin/summary", { params }),
+  adminAudits: (params: { start?: string; end?: string; auditor_id?: number; page: number; page_size: number }) =>
+    request<AdminAuditsResponse>("/admin/audits", { params }),
+  /** One auditor's audits (auditorId) or all auditors' combined, in the same .xlsx layout as the auditors' export. */
+  adminExport: (start: string, end: string, auditorId?: number) =>
+    download("/admin/export", auditorId ? { start, end, auditor_id: String(auditorId) } : { start, end }),
 };

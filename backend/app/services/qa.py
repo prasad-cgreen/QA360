@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import ApiError
@@ -427,13 +427,20 @@ class QAService:
         return out
 
     def export_rows(self, user: User, date_from: date, date_to: date) -> list[ExportRow]:
+        """The signed-in auditor's own audits, for their .xlsx export."""
+        return self._export_rows(_mine_active(user), date_from, date_to)
+
+    def admin_export_rows(self, auditor_id: int | None, date_from: date, date_to: date) -> list[ExportRow]:
+        """QA Admin: one auditor's audits (auditor_id) or every auditor's (None), same rows as the auditor export."""
+        return self._export_rows(_active(auditor_id), date_from, date_to)
+
+    def _export_rows(self, conds: tuple, date_from: date, date_to: date) -> list[ExportRow]:
         if (date_to - date_from).days > MAX_EXPORT_DAYS:
             raise ApiError(400, "invalid_query", "Export at most one year at a time.", field="start")
         with self.db.session() as ses:
             audits = ses.scalars(
-                select(QAAudit).where(*_mine_active(user), QAAudit.audit_date >= date_from,
-                                      QAAudit.audit_date <= date_to)
-                .order_by(QAAudit.audit_date, QAAudit.id).limit(MAX_EXPORT_ROWS + 1)
+                select(QAAudit).where(*conds, QAAudit.audit_date >= date_from, QAAudit.audit_date <= date_to)
+                .order_by(QAAudit.audit_date, QAAudit.auditor_name, QAAudit.id).limit(MAX_EXPORT_ROWS + 1)
             ).all()
             if len(audits) > MAX_EXPORT_ROWS:
                 raise ApiError(400, "invalid_query", "Too many audits for one file. Choose a shorter period.",
@@ -441,8 +448,7 @@ class QAService:
             answers: dict[int, dict[str, str]] = {a.id: {} for a in audits}
             ids = list(answers)
             for i in range(0, len(ids), 1000):
-                for row in ses.scalars(select(QAAuditAnswer).where(
-                        QAAuditAnswer.auditor_id == user.id, QAAuditAnswer.audit_id.in_(ids[i:i + 1000]))):
+                for row in ses.scalars(select(QAAuditAnswer).where(QAAuditAnswer.audit_id.in_(ids[i:i + 1000]))):
                     answers[row.audit_id][row.question_key] = row.answer
         ai = self.ai_dispositions(list(audits))
         # POS/TOS are stored with the audit; older audits (saved without them) are looked up in the dossier.
@@ -453,6 +459,92 @@ class QAService:
             pos, tos = (a.pos_amount, a.tos_amount) if stored else legacy.get(a.account_id.strip().upper(), (None, None))
             rows.append(ExportRow(a, answers[a.id], ai.get(a.id), pos, tos, intent_band(a), capability_band(a)))
         return rows
+
+    # ------------------------------------------------------------ QA Admin --
+    # Read-only views over EVERY auditor's current (Active) audits, for the head of the QA team. Callers must
+    # have checked the admin (app.api.deps.current_qa_admin); nothing here writes.
+    def admin_auditors(self) -> list[dict[str, Any]]:
+        """QA auditors to pick from: every QA account, plus anyone else who has audits."""
+        with self.db.session() as ses:
+            users = {u.id: u for u in ses.scalars(select(User).where(User.role.in_(QA_ROLES)))}
+            have = set(ses.scalars(select(QAAudit.auditor_id).where(QAAudit.status == AUDIT_ACTIVE).distinct()))
+            for u in ses.scalars(select(User).where(User.id.in_(have - set(users)))) if have - set(users) else []:
+                users[u.id] = u
+        return sorted(({"id": u.id, "username": u.username, "name": u.display_name, "active": bool(u.is_active)}
+                       for u in users.values()), key=lambda a: (a["name"] or a["username"]).casefold())
+
+    def admin_summary(self, date_from: date | None, date_to: date | None,
+                      heads: frozenset[str] = frozenset()) -> dict[str, Any]:
+        """Per-auditor performance in the period: audits, average %, grades, fatal calls, first/last audit date.
+        The QA head(s) (``heads``: lowercase usernames) come first, then everyone else, most audits first."""
+        conds = [*_active(None), *_period(date_from, date_to)]
+        with self.db.session() as ses:
+            per = ses.execute(
+                select(QAAudit.auditor_id, func.count(QAAudit.id), func.avg(QAAudit.percentage),
+                       func.sum(case((QAAudit.fatal.is_(True), 1), else_=0)),
+                       func.min(QAAudit.audit_date), func.max(QAAudit.audit_date))
+                .where(*conds).group_by(QAAudit.auditor_id)).all()
+            grades: dict[int, dict[str, int]] = {}
+            for aid, grade, n in ses.execute(select(QAAudit.auditor_id, QAAudit.grade, func.count(QAAudit.id))
+                                             .where(*conds).group_by(QAAudit.auditor_id, QAAudit.grade)):
+                grades.setdefault(aid, {})[grade] = int(n)
+            total, avg, fatal = ses.execute(select(
+                func.count(QAAudit.id), func.avg(QAAudit.percentage),
+                func.sum(case((QAAudit.fatal.is_(True), 1), else_=0))).where(*conds)).one()
+        stats = {aid: (n, a, f, first, last) for aid, n, a, f, first, last in per}
+        rows = []
+        for au in self.admin_auditors():
+            n, a, f, first, last = stats.get(au["id"], (0, None, 0, None, None))
+            rows.append({
+                **au, "audits": int(n), "average_percentage": _pct(a), "fatal": int(f or 0),
+                "grades": {g: grades.get(au["id"], {}).get(g, 0) for g in qa_form.GRADES},
+                "first_audit_date": _iso(first), "last_audit_date": _iso(last),
+                "is_head": au["username"].lower() in heads,
+            })
+        rows.sort(key=lambda r: (not r["is_head"], -r["audits"], (r["name"] or r["username"]).casefold()))
+        return {
+            "start": _iso(date_from), "end": _iso(date_to),
+            "total": int(total or 0), "average_percentage": _pct(avg), "fatal": int(fatal or 0),
+            "auditors_with_audits": sum(1 for r in rows if r["audits"]),
+            "auditors": rows,
+        }
+
+    def admin_list(self, auditor_id: int | None, date_from: date | None, date_to: date | None, page: int,
+                   page_size: int) -> dict[str, Any]:
+        """Every auditor's audits (or one auditor's), newest first, with who audited each."""
+        conds = [*_active(auditor_id), *_period(date_from, date_to)]
+        with self.db.session() as ses:
+            total, avg = ses.execute(select(func.count(QAAudit.id), func.avg(QAAudit.percentage)).where(*conds)).one()
+            rows = ses.scalars(
+                select(QAAudit).where(*conds).order_by(QAAudit.audit_date.desc(), QAAudit.id.desc())
+                .offset((page - 1) * page_size).limit(page_size + 1)
+            ).all()
+        return {
+            "rows": [{**audit_summary_json(a), "auditor_id": a.auditor_id, "auditor_username": a.auditor_username,
+                      "auditor_name": a.auditor_name} for a in rows[:page_size]],
+            "page": page, "page_size": page_size, "has_more": len(rows) > page_size,
+            "total": int(total or 0), "average_percentage": _pct(avg),
+        }
+
+
+# Roles whose accounts audit calls (listed in the QA Admin panel even before their first audit).
+QA_ROLES = ("qa_auditor", "qa_admin")
+
+
+def _active(auditor_id: int | None) -> tuple:
+    """Current (Active) audits of one auditor, or of all auditors (None)."""
+    if auditor_id is None:
+        return (QAAudit.status == AUDIT_ACTIVE,)
+    return QAAudit.auditor_id == auditor_id, QAAudit.status == AUDIT_ACTIVE
+
+
+def _period(date_from: date | None, date_to: date | None) -> list:
+    return ([QAAudit.audit_date >= date_from] if date_from else []) + ([QAAudit.audit_date <= date_to] if date_to else [])
+
+
+def _pct(v: Any) -> float | None:
+    return round(float(v), 2) if v is not None else None
+
 
 # Set per version, never copied from the submitted row to the updated one.
 _VERSION_COLS = {"id", "status", "original_id", "active_slot", "update_count", "updated_at"}

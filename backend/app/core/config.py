@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     external_auth_enabled: bool = True
     external_auth_user_types: list[str] = ["quality_analyst"]  # which users.user_type may sign in
     external_auth_role: str = "qa_auditor"  # QA360 role granted to externally-authenticated auditors
+    # Employee codes (comma-separated, e.g. "EMP0001") of the QA head(s). They sign in with the same login and
+    # get the `qa_admin` role: everything a QA auditor can do, plus the QA Admin panel (/admin) with every
+    # auditor's audits. Empty = nobody has the panel. Checked again on every admin request.
+    qa_admin_employee_codes: str = ""
 
     # --- abuse protection ------------------------------------------------------
     login_max_failures: int = 5
@@ -140,6 +144,11 @@ class Settings(BaseSettings):
                 # Allowed, but warn loudly at startup (see main.py)
                 pass
         return self
+
+    @property
+    def qa_admin_codes(self) -> frozenset[str]:
+        """The QA admins' employee codes, lower-cased (the form usernames take in c360_users)."""
+        return frozenset(c.strip().lower() for c in self.qa_admin_employee_codes.split(",") if c.strip())
 
     @property
     def is_production(self) -> bool:

@@ -8,7 +8,7 @@ from fastapi import Depends, Request
 from app.core.config import Settings
 from app.core.errors import ApiError
 from app.core.ratelimit import SlidingWindowLimiter
-from app.core.security import SUPER_ADMIN_ROLE, RefSigner, permissions_for
+from app.core.security import QA_ADMIN_ROLE, SUPER_ADMIN_ROLE, RefSigner, permissions_for
 from app.datasource.base import DataSource
 from app.db.appdb import AppDB, User
 from app.services.audit import AuditService
@@ -128,6 +128,17 @@ def current_superadmin(request: Request, c: Container = Depends(get_container)) 
                            ip=client_ip(request, c.settings), user_agent=request.headers.get("user-agent"))
         raise ApiError(401, "unauthenticated", "Please sign in to the Super Admin portal.")
     request.state.user = user
+    return user
+
+
+def current_qa_admin(request: Request, user: User = Depends(current_user),
+                     c: Container = Depends(get_container)) -> User:
+    """The QA head, signed in to the regular app: role qa_admin AND listed in QA_ADMIN_EMPLOYEE_CODES (so taking
+    a code off the list closes the panel at once, even for a session that is already open). Else 403, logged."""
+    if user.role != QA_ADMIN_ROLE or user.username.lower() not in c.settings.qa_admin_codes:
+        c.audit.record("access_denied", user=user, status="denied", detail=f"not a QA admin: {request.url.path}",
+                       ip=client_ip(request, c.settings), user_agent=request.headers.get("user-agent"))
+        raise ApiError(403, "forbidden", "Only the head of the QA team can open the QA Admin panel.")
     return user
 
 

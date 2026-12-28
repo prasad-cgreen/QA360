@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   FlaskConical,
   House,
+  LayoutDashboard,
   LogOut,
   Menu,
   Monitor,
@@ -75,6 +76,7 @@ function Sidebar({
   const items: NavItem[] = [
     { to: "/review", label: "QA360", icon: House, permission: "search" },
     { to: "/audits", label: "My Audits", icon: ClipboardCheck, permission: "qa_audit" },
+    { to: "/admin", label: "QA Admin", icon: LayoutDashboard, permission: "qa_admin" },
   ];
   const visible = items.filter((i) => !i.permission || hasPermission(i.permission));
   const location = useLocation();

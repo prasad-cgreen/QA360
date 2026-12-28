@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.deps import Container
+from app.api.admin_routes import router as admin_router
 from app.api.qa_routes import router as qa_router
 from app.api.routes import router
 from app.api.superadmin_routes import router as superadmin_router
@@ -180,6 +181,7 @@ def create_app(settings: Settings | None = None, datasource: DataSource | None =
     app.include_router(router)
     app.include_router(qa_router)
     app.include_router(superadmin_router)
+    app.include_router(admin_router)
     return app
 
 

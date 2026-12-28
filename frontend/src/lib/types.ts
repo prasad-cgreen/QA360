@@ -354,6 +354,47 @@ export interface QAListResponse {
   average_percentage: number | null;
 }
 
+/* ------------------------------------------------------------- QA Admin -- */
+/** A QA account (or anyone else with audits), as the QA Admin panel lists them. */
+export interface AdminAuditor {
+  id: number;
+  username: string;
+  name: string;
+  active: boolean;
+}
+
+export interface AdminAuditorStat extends AdminAuditor {
+  audits: number;
+  average_percentage: number | null;
+  fatal: number;
+  /** audits per grade, best first: A+, A, B, C, D */
+  grades: Record<string, number>;
+  first_audit_date: string | null;
+  last_audit_date: string | null;
+  /** the head of the QA team (listed first) */
+  is_head: boolean;
+}
+
+export interface AdminSummary {
+  start: string | null;
+  end: string | null;
+  total: number;
+  average_percentage: number | null;
+  fatal: number;
+  auditors_with_audits: number;
+  auditors: AdminAuditorStat[];
+}
+
+export interface AdminAuditRow extends QAAuditSummary {
+  auditor_id: number;
+  auditor_username: string;
+  auditor_name: string;
+}
+
+export interface AdminAuditsResponse extends Omit<QAListResponse, "rows"> {
+  rows: AdminAuditRow[];
+}
+
 /* ------------------------------------------------------ sign-in history -- */
 /** One sign-in attempt from c360_login_history (times are UTC ISO strings). */
 export interface LoginHistoryRow {

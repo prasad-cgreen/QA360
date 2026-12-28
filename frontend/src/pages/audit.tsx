@@ -30,6 +30,8 @@ const ACTIONS = [
   "qa_export",
   "qa_tl_add",
   "qa_tl_remove",
+  "admin_view",
+  "admin_export",
   "rate_limited",
   "quota_exceeded",
   "access_denied",
