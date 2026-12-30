@@ -25,6 +25,7 @@ from app.db.appdb import (
     LOGOUT_EXPIRED, LOGOUT_IDLE, LOGOUT_REVOKED, LOGOUT_SIGNED_OUT, AppDB, LoginHistory, SessionRow, User, to_ist,
     utcnow,
 )
+from app.services.accounts import EXTERNAL_PASSWORD_HASH, QAAdminList
 from app.services.customer360_auth import C360Identity, Reader, verify_c360_login
 
 
@@ -42,10 +43,9 @@ PURGE_MIN_INTERVAL_S = 30  # remote app DB only: a read of the login history re-
 # Runs the Customer360 password check alongside the app-DB lockout lookup (independent round trips).
 _auth_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="c360-auth")
 
-# Stored in c360_users.password_hash for externally-authenticated (Customer360) users. It can never match
-# verify_password() (not a valid scrypt string), so such an account can never be signed in via local
-# password, only via the Customer360 door.
-EXTERNAL_PASSWORD_HASH = "external:customer360"
+# EXTERNAL_PASSWORD_HASH (app.services.accounts) is stored in c360_users.password_hash for externally-authenticated
+# (Customer360) users. It can never match verify_password() (not a valid scrypt string), so such an account can
+# never be signed in via local password, only via the Customer360 door.
 
 
 class AuthService:
@@ -62,6 +62,8 @@ class AuthService:
         # main.py to write a session_timeout / session_revoked entry into the audit log).
         self.on_session_end: Callable[[list[LoginHistory]], None] | None = None
         self._last_purge = float("-inf")
+        # Who has the QA Admin panel: QA_ADMIN_EMPLOYEE_CODES plus the Super Admin portal's grants.
+        self.qa_admins = QAAdminList(appdb, settings)
 
     def _external_enabled(self) -> bool:
         """The main app login authenticates against the Customer360 users table."""
@@ -144,6 +146,12 @@ class AuthService:
                         existing.failed_logins = 0
                     ses.commit()
                 raise ApiError(401, "invalid_credentials", "Incorrect username or password.")
+            # Deactivated in the Super Admin portal: the right Customer360 password doesn't reopen it. Said only
+            # after the password was verified, so it reveals nothing to someone guessing.
+            if existing is not None and existing.username == identity.employee_code.strip().lower() \
+                    and not existing.is_active:
+                raise ApiError(403, "account_disabled",
+                               "This account has been deactivated in QA360. Please contact your administrator.")
             return self._provision_external(identity, now, ses, existing)
 
     def _provision_external(self, identity: C360Identity, now: datetime, ses: Session,
@@ -154,7 +162,7 @@ class AuthService:
         `known`: the mirror row already loaded in `ses` for the typed employee code, if any."""
         username = identity.employee_code.strip().lower()
         # The QA head(s) listed in QA_ADMIN_EMPLOYEE_CODES get the QA Admin panel too; everyone else is an auditor.
-        role = QA_ADMIN_ROLE if username in self.s.qa_admin_codes else self.s.external_auth_role
+        role = QA_ADMIN_ROLE if username in self.qa_admins.codes() else self.s.external_auth_role
         user = known if known is not None and known.username == username else ses.scalar(
             select(User).where(User.username == username))
         if user is None:
@@ -165,7 +173,6 @@ class AuthService:
             user.display_name = identity.name[:128]  # keep in step with Customer360
             if user.role != SUPER_ADMIN_ROLE:  # never silently downgrade/upgrade a super admin
                 user.role = role
-            user.is_active = True
         user.failed_logins = 0
         user.locked_until = None
         user.last_login_at = now
@@ -327,9 +334,13 @@ class AuthService:
             ses.commit()
         return user, bool(closed or gone)
 
-    def revoke_all_for_user(self, user_id: int, reason: str = LOGOUT_REVOKED) -> None:
-        for k in [k for k, (_, u) in self._cache.items() if u.id == user_id]:
+    def forget_user(self, user_id: int) -> None:
+        """Drop this account's cached sessions, so its next request reads the account (role, status) afresh."""
+        for k in [k for k, (_, u) in list(self._cache.items()) if u.id == user_id]:
             self._cache.pop(k, None)
+
+    def revoke_all_for_user(self, user_id: int, reason: str = LOGOUT_REVOKED) -> None:
+        self.forget_user(user_id)
         with self.db.session() as ses:
             digests = list(ses.scalars(select(SessionRow.token_digest).where(SessionRow.user_id == user_id)))
             closed = _close_history(ses, digests, utcnow(), reason)

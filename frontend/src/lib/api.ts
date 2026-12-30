@@ -5,6 +5,7 @@ import type {
   AuditResponse,
   LoginHistoryResponse,
   PortalUser,
+  AuditorLookup,
   CallRange,
   CallsResponse,
   OverviewResponse,
@@ -56,6 +57,7 @@ const FRIENDLY: Record<string, string> = {
   rate_limited: "Too many requests. Please slow down.",
   quota_exceeded: "You have reached your search quota. Contact your supervisor if you need more.",
   account_locked: "This account is temporarily locked after repeated failed sign-ins.",
+  account_disabled: "This account has been deactivated in QA360. Please contact your administrator.",
   data_source_unavailable: "The customer database is currently unreachable. Please try again shortly.",
   query_timeout: "The database took too long to respond. Narrow the date range or retry.",
   internal_error: "Something went wrong on our side. Please try again.",
@@ -90,7 +92,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PUT" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   params?: Record<string, string | number | undefined | null>;
   signal?: AbortSignal;
@@ -179,6 +181,7 @@ async function toApiError(res: Response, skipAuthRedirect?: boolean): Promise<Ap
 export async function download(
   path: string,
   params: Record<string, string>,
+  skipAuthRedirect?: boolean,
 ): Promise<{ blob: Blob; filename: string; count: number | null }> {
   const url = `/api${path}?${new URLSearchParams(params).toString()}`;
   let res: Response;
@@ -187,7 +190,7 @@ export async function download(
   } catch {
     throw new ApiError(0, "network_error", FRIENDLY.network_error ?? GENERIC);
   }
-  if (!res.ok) throw await toApiError(res);
+  if (!res.ok) throw await toApiError(res, skipAuthRedirect);
   const cd = res.headers.get("Content-Disposition") ?? "";
   const filename = /filename="([^"]+)"/.exec(cd)?.[1] ?? "Quality Audit Sheet.xlsx";
   const count = res.headers.get("X-Audit-Count");
@@ -257,6 +260,27 @@ export const api = {
     request<LoginHistoryResponse>("/superadmin/login-history", { params, skipAuthRedirect: true }),
   saUsers: () => request<{ users: PortalUser[] }>("/superadmin/users", { skipAuthRedirect: true }),
   saStatus: () => request<SystemStatus>("/superadmin/status", { background: true, skipAuthRedirect: true }),
+  // account management (one change per request; each is recorded in the activity log)
+  saUpdateUser: (id: number, patch: { is_active: boolean } | { qa_admin: boolean }) =>
+    request<{ user: PortalUser }>(`/superadmin/users/${id}`, { method: "PATCH", body: patch, skipAuthRedirect: true }),
+  saUnlockUser: (id: number) =>
+    request<{ user: PortalUser }>(`/superadmin/users/${id}/unlock`, { method: "POST", skipAuthRedirect: true }),
+  saSetPassword: (id: number, password: string) =>
+    request<{ user: PortalUser }>(`/superadmin/users/${id}/password`, { method: "POST", body: { password }, skipAuthRedirect: true }),
+  saCreateSuperAdmin: (body: { username: string; display_name: string; password: string }) =>
+    request<{ user: PortalUser }>("/superadmin/users", { method: "POST", body, skipAuthRedirect: true }),
+  // QA auditors: looked up in Customer360 by employee code, then added with a role
+  saLookupAuditor: (code: string) =>
+    request<AuditorLookup>("/superadmin/users/lookup", { params: { code }, skipAuthRedirect: true }),
+  saAddAuditor: (body: { employee_code: string; role: "qa_auditor" | "qa_admin" }) =>
+    request<{ user: PortalUser }>("/superadmin/users/auditors", { method: "POST", body, skipAuthRedirect: true }),
+  // every auditor's audits, read-only (the QA Admin panel's data)
+  saQASummary: (params: { start?: string; end?: string }) =>
+    request<AdminSummary>("/superadmin/qa/summary", { params, skipAuthRedirect: true }),
+  saQAAudits: (params: { start?: string; end?: string; auditor_id?: number; page: number; page_size: number }) =>
+    request<AdminAuditsResponse>("/superadmin/qa/audits", { params, skipAuthRedirect: true }),
+  saQAExport: (start: string, end: string, auditorId?: number) =>
+    download("/superadmin/qa/export", auditorId ? { start, end, auditor_id: String(auditorId) } : { start, end }, true),
   calls: (callsRef: string, range: CallRange, signal?: AbortSignal) =>
     request<CallsResponse>("/calls", {
       params: { ref: callsRef, start: range?.from, end: range?.to },

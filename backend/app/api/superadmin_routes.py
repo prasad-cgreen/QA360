@@ -6,6 +6,12 @@ Separation from the regular app:
   * Session cookie `c360_admin_session` with Path=/api/superadmin: the browser never sends it to the regular API,
     and the regular `c360_session` cookie is never accepted here (current_superadmin reads only the portal cookie).
   * Every endpoint below depends on current_superadmin, so a direct call without a portal session is refused (401).
+
+What the portal does: monitoring (login history, activity log, system status), account management (add QA auditors
+by Customer360 employee code, deactivate / reactivate, unlock, QA Admin panel on/off, Super Admin accounts and their
+passwords; app.services.accounts), and a
+read-only view of every auditor's audits with the .xlsx downloads (the QA Admin panel's data; app.api.admin_routes).
+Every change and download is recorded in the activity log.
 """
 from __future__ import annotations
 
@@ -13,15 +19,17 @@ from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
+from pydantic import BaseModel, Field
 
 from app.api.deps import (
     Container, check_login_attempt, client_ip, current_superadmin, get_container, record_login_result, user_payload,
 )
+from app.api import admin_routes
 from app.api.routes import LoginBody
 from app.core.errors import ApiError
 from app.db.appdb import User
 from app.services import login_history as login_history_service
+from app.services.accounts import AccountsService
 from app.services.auth import PURGE_MIN_INTERVAL_S
 
 router = APIRouter(prefix="/api/superadmin", tags=["superadmin"])
@@ -97,19 +105,125 @@ def login_history(
                                          page=page, page_size=page_size)
 
 
+# ================================================================= accounts ==
+VIA = " (Super Admin portal)"
+
+
+class UserPatch(BaseModel):
+    is_active: bool | None = None
+    qa_admin: bool | None = None
+
+
+class NewSuperAdmin(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class NewAuditor(BaseModel):
+    employee_code: str = Field(min_length=1, max_length=64)
+    role: str = Field(default="qa_auditor", max_length=32)
+
+
+class NewPassword(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _accounts(c: Container) -> AccountsService:
+    return AccountsService(c.appdb, c.settings, c.auth)
+
+
+def _changed(c: Container, actor: User, request: Request, action: str, out: tuple[dict, str]) -> dict:
+    user, detail = out
+    c.audit.record(action, user=actor, detail=detail + VIA, target=user["username"], **_ctx(request, c))
+    return {"user": user}
+
+
 @router.get("/users")
 def users(_: User = Depends(current_superadmin), c: Container = Depends(get_container)) -> dict:
-    """Every account in c360_users, for the user filter (no password data)."""
-    def iso(v: datetime | None) -> str | None:
-        return None if v is None else (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
+    """Every account in c360_users with its status, sessions, audits and QA Admin access (no password data)."""
+    return {"users": _accounts(c).list()}
 
-    with c.appdb.session() as ses:
-        rows = list(ses.scalars(select(User).order_by(User.id)))
-    return {"users": [
-        {"id": u.id, "username": u.username, "display_name": u.display_name, "role": u.role,
-         "is_active": bool(u.is_active), "last_login_at": iso(u.last_login_at), "last_logout_at": iso(u.last_logout_at)}
-        for u in rows
-    ]}
+
+@router.patch("/users/{user_id}")
+def update_user(user_id: int, body: UserPatch, request: Request, actor: User = Depends(current_superadmin),
+                c: Container = Depends(get_container)) -> dict:
+    """Deactivate / reactivate an account, or give / take away the QA Admin panel (one change per request)."""
+    if (body.is_active is None) == (body.qa_admin is None):
+        raise ApiError(400, "validation_error", "Send exactly one of is_active or qa_admin.")
+    acc = _accounts(c)
+    if body.is_active is not None:
+        return _changed(c, actor, request, "user_status", acc.set_active(actor, user_id, body.is_active))
+    return _changed(c, actor, request, "user_role", acc.set_qa_admin(actor, user_id, bool(body.qa_admin)))
+
+
+@router.post("/users/{user_id}/unlock")
+def unlock_user(user_id: int, request: Request, actor: User = Depends(current_superadmin),
+                c: Container = Depends(get_container)) -> dict:
+    return _changed(c, actor, request, "user_unlock", _accounts(c).unlock(user_id))
+
+
+@router.post("/users/{user_id}/password")
+def reset_password(user_id: int, body: NewPassword, request: Request, actor: User = Depends(current_superadmin),
+                   c: Container = Depends(get_container)) -> dict:
+    """New password for a Super Admin (local) account; its open sessions end. Customer360 accounts: refused."""
+    return _changed(c, actor, request, "user_password", _accounts(c).set_password(actor, user_id, body.password))
+
+
+@router.get("/users/lookup")
+def lookup_auditor(code: str = Query(min_length=1, max_length=64), _: User = Depends(current_superadmin),
+                   c: Container = Depends(get_container)) -> dict:
+    """Who an employee code is in Customer360 (read-only) and whether they can be added to QA360."""
+    return _accounts(c).lookup_auditor(code)
+
+
+@router.post("/users/auditors", status_code=201)
+def add_auditor(body: NewAuditor, request: Request, actor: User = Depends(current_superadmin),
+                c: Container = Depends(get_container)) -> dict:
+    """Add a Customer360 quality analyst to QA360 before their first sign-in, as QA Auditor or QA Admin. They
+    sign in with their Customer360 password; nothing is written to Customer360."""
+    return _changed(c, actor, request, "user_create",
+                    _accounts(c).register_auditor(actor, body.employee_code, body.role))
+
+
+@router.post("/users", status_code=201)
+def create_super_admin(body: NewSuperAdmin, request: Request, actor: User = Depends(current_superadmin),
+                       c: Container = Depends(get_container)) -> dict:
+    """A new Super Admin account (QA auditors are added by employee code: /users/auditors)."""
+    return _changed(c, actor, request, "user_create",
+                    _accounts(c).create_super_admin(actor, body.username, body.display_name, body.password))
+
+
+# =============================================================== QA audits ==
+# The QA Admin panel's data, read-only, for the Super Admin (same functions, same limits, same .xlsx).
+@router.get("/qa/summary")
+async def qa_summary(
+    request: Request,
+    start: str | None = Query(default=None, max_length=10), end: str | None = Query(default=None, max_length=10),
+    user: User = Depends(current_superadmin), c: Container = Depends(get_container),
+) -> dict:
+    return await admin_routes.summary_for(c, user, request, start, end, via=VIA)
+
+
+@router.get("/qa/audits")
+async def qa_audits(
+    request: Request,
+    start: str | None = Query(default=None, max_length=10), end: str | None = Query(default=None, max_length=10),
+    auditor_id: int | None = Query(default=None, ge=1),
+    page: int = Query(default=1, ge=1, le=10_000), page_size: int = Query(default=25, ge=1, le=100),
+    user: User = Depends(current_superadmin), c: Container = Depends(get_container),
+) -> dict:
+    return await admin_routes.audits_for(c, user, request, start, end, auditor_id, page, page_size)
+
+
+@router.get("/qa/export")
+async def qa_export(
+    request: Request,
+    start: str = Query(min_length=10, max_length=10), end: str = Query(min_length=10, max_length=10),
+    auditor_id: int | None = Query(default=None, ge=1),
+    user: User = Depends(current_superadmin), c: Container = Depends(get_container),
+) -> Response:
+    return await admin_routes.export_for(c, user, request, start, end, auditor_id, via=VIA)
 
 
 @router.get("/audit")

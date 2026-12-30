@@ -62,6 +62,28 @@ def _bcrypt_matches(password: str, stored_hash: bytes) -> bool:
         return False
 
 
+# For the Super Admin's "add QA auditor": who an employee code is, without the password column.
+_INFO_SQL = (
+    "SELECT id, name, employee_code, user_type, is_active, is_deleted "
+    "FROM users WHERE employee_code = :employee_code LIMIT 1"
+)
+
+
+def lookup_c360_user(reader: Reader, employee_code: str) -> dict[str, Any] | None:
+    """The Customer360 users row for an employee code (no password, no PII columns), or None. Read-only.
+    A business-DB outage raises DataSourceUnavailable (shown as 503)."""
+    code = (employee_code or "").strip()
+    if not code:
+        return None
+    rows = reader(_INFO_SQL, {"employee_code": code})
+    if not rows:
+        return None
+    r = rows[0]
+    return {"external_id": int(r["id"]), "employee_code": r["employee_code"],
+            "name": (r.get("name") or r["employee_code"]), "user_type": r.get("user_type") or "",
+            "active": int(r.get("is_active") or 0) == 1 and int(r.get("is_deleted") or 0) != 1}
+
+
 def verify_c360_login(
     reader: Reader, employee_code: str, password: str, allowed_types: frozenset[str]
 ) -> C360Identity | None:

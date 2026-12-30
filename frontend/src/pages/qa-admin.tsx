@@ -32,7 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/context/auth";
 import { api, friendlyMessage } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { useAdminAudits, useAdminSummary } from "@/lib/queries";
+import { useAdminAudits, useAdminSummary, type QAScope } from "@/lib/queries";
 import type { AdminAuditRow, AdminAuditorStat, CallRange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -214,8 +214,15 @@ function FatalBadge({ n }: { n: number }) {
 export function QAAdminPage() {
   const { state } = useAuth();
   const me = state.status === "authenticated" ? state.user : null;
-  const myName = me?.display_name || me?.username || "";
+  return <QADashboard scope="admin" myName={me?.display_name || me?.username || ""} />;
+}
 
+/**
+ * The QA dashboard: performance by auditor, every audit, and the .xlsx downloads. Shown in the QA Admin panel
+ * (scope "admin", with its banner) and, read-only, in the Super Admin portal's QA audits tab (scope "superadmin").
+ */
+export function QADashboard({ scope, myName = "" }: { scope: QAScope; myName?: string }) {
+  const portal = scope === "superadmin";
   const [tab, setTab] = React.useState("performance");
   const [period, setPeriod] = React.useState<Period>(initialPeriod);
   const computed = toRange(period);
@@ -230,9 +237,10 @@ export function QAAdminPage() {
   const [auditor, setAuditor] = React.useState<number | null>(null);
   const [page, setPage] = React.useState(1);
   React.useEffect(() => setPage(1), [range, auditor]);
-  const summary = useAdminSummary(range);
-  const list = useAdminAudits({ start: range?.from, end: range?.to, auditor_id: auditor ?? undefined, page, page_size: PAGE_SIZE });
+  const summary = useAdminSummary(range, scope);
+  const list = useAdminAudits({ start: range?.from, end: range?.to, auditor_id: auditor ?? undefined, page, page_size: PAGE_SIZE }, scope);
   const s = summary.data;
+  const heads = new Set(s?.auditors.filter((a) => a.is_head).map((a) => a.username));
 
   // Downloads: the period shown, for one auditor (id) or everyone ("all").
   const [busy, setBusy] = React.useState<number | "all" | null>(null);
@@ -245,7 +253,7 @@ export function QAAdminPage() {
     setBusy(id ?? "all");
     setMsg(null);
     try {
-      const { blob, filename, count } = await api.adminExport(range.from, range.to, id);
+      const { blob, filename, count } = await (portal ? api.saQAExport : api.adminExport)(range.from, range.to, id);
       if (count === 0) {
         const name = who === "all" ? "any auditor" : who.name || who.username;
         setMsg({ tone: "err", text: `No audits by ${name} in this period. Nothing was downloaded.` });
@@ -272,6 +280,24 @@ export function QAAdminPage() {
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       {/* --------------------------------------------------------------- banner -- */}
+      {portal ? (
+        <section className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card px-4 py-3.5 shadow-sm sm:px-5">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white" style={{ background: ACCENT }}>
+            <ClipboardList className="size-5" />
+          </span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <h2 className="text-base font-semibold tracking-tight">QA audits</h2>
+            <p className="text-xs text-muted-foreground">Every QA auditor's current audits, read-only · the same data and downloads as the QA Admin panel</p>
+          </div>
+          <Button type="button" variant="outline" className="rounded-full font-semibold" style={{ borderColor: ACCENT, color: ACCENT }}
+            onClick={() => void download("all")} disabled={!!exportBlock || busy !== null || !s?.total}
+            title={exportBlock ?? (s?.total ? "All auditors in one file, same layout as My Audits" : "No audits in this period")}>
+            {busy === "all" ? <Loader2 className="animate-spin" /> : <FileSpreadsheet />}
+            <span className="sm:hidden">All (.xlsx)</span>
+            <span className="hidden sm:inline">Download all auditors</span>
+          </Button>
+        </section>
+      ) : (
       <section className="overflow-hidden rounded-2xl bg-gradient-to-r from-[oklch(0.24_0.08_275)] via-[oklch(0.3_0.12_285)] to-[oklch(0.36_0.13_300)] text-white shadow-lg">
         <div className="flex flex-wrap items-center gap-3 px-4 py-4 sm:px-6 sm:py-5">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25 backdrop-blur">
@@ -282,7 +308,7 @@ export function QAAdminPage() {
             <p className="truncate text-xs text-white/75 sm:text-[13px]">QA360 · audits and performance of every QA auditor</p>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
-            {me && (
+            {myName && (
               <div className="flex min-w-0 items-center gap-2 rounded-full bg-white/10 py-1 pl-1 pr-3 ring-1 ring-white/20">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white text-xs font-bold text-[oklch(0.3_0.12_285)]">
                   {initials(myName)}
@@ -303,6 +329,7 @@ export function QAAdminPage() {
           </div>
         </div>
       </section>
+      )}
 
       <Tabs value={tab} onValueChange={setTab}>
         {/* ----------------------------------------------------------- toolbar -- */}
@@ -482,7 +509,7 @@ export function QAAdminPage() {
                     <TableBody>
                       {list.data.rows.map((r) => (
                         <TableRow key={r.id}>
-                          <TableCell><AuditorCell name={r.auditor_name} username={r.auditor_username} admin={r.auditor_username === me?.username} /></TableCell>
+                          <TableCell><AuditorCell name={r.auditor_name} username={r.auditor_username} admin={heads.has(r.auditor_username)} /></TableCell>
                           <TableCell className="whitespace-nowrap text-xs">{formatDate(r.audit_date)}</TableCell>
                           <TableCell className="whitespace-nowrap text-xs">{r.call_date ? formatDate(r.call_date) : "—"}</TableCell>
                           <TableCell>

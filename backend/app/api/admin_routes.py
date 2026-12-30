@@ -1,7 +1,9 @@
 """QA Admin panel API (/api/admin/*), for the head of the QA team.
 
 Every endpoint depends on current_qa_admin: a regular app session (same sign-in as the auditors) whose account has
-the qa_admin role AND is listed in QA_ADMIN_EMPLOYEE_CODES. Anyone else gets 403 (logged as access_denied).
+the qa_admin role AND is listed in QA_ADMIN_EMPLOYEE_CODES or was granted the panel in the Super Admin portal.
+Anyone else gets 403 (logged as access_denied). The Super Admin portal shows the same data through
+/api/superadmin/qa/* (app.api.superadmin_routes), which call the shared functions below.
 
 Read-only: every auditor's current (Active) audits, a per-auditor performance summary, and the audits as .xlsx in
 exactly the Quality Audit Sheet layout the auditors' own export uses (app.services.qa_export.build_workbook), for
@@ -47,6 +49,46 @@ def _auditor(c: Container, auditor_id: int | None) -> dict | None:
     return found
 
 
+# ----------------------------------------------------- shared with the Super Admin portal --
+async def summary_for(c: Container, user: User, request: Request, start: str | None, end: str | None,
+                      via: str = "") -> dict:
+    period = parse_period(None, None, start, end)
+    _limit(c, user, request, "read", c.settings.rate_view_per_minute)
+    out = await run_in_threadpool(c.qa.admin_summary, period.date_from, period.date_to, c.auth.qa_admins.codes())
+    c.audit.record("admin_view", user=user,
+                   detail=f"QA performance {_period_label(start, end)}: {out['total']} audit(s){via}",
+                   result_count=out["total"], **_ctx(request, c))
+    return out
+
+
+async def audits_for(c: Container, user: User, request: Request, start: str | None, end: str | None,
+                     auditor_id: int | None, page: int, page_size: int) -> dict:
+    period = parse_period(None, None, start, end)
+    _limit(c, user, request, "read", c.settings.rate_view_per_minute)
+    return await run_in_threadpool(c.qa.admin_list, auditor_id, period.date_from, period.date_to, page, page_size)
+
+
+async def export_for(c: Container, user: User, request: Request, start: str, end: str, auditor_id: int | None,
+                     via: str = "") -> Response:
+    period = parse_period(None, None, start, end)
+    _limit(c, user, request, "export", 10)
+    who = await run_in_threadpool(_auditor, c, auditor_id)
+    rows = await run_in_threadpool(c.qa.admin_export_rows, auditor_id, period.date_from, period.date_to)
+    data = await run_in_threadpool(build_workbook, rows)
+    scope = f"{who['username']}" if who else "all auditors"
+    c.audit.record("admin_export", user=user, detail=f"export {start}..{end} ({scope}): {len(rows)} audit(s){via}",
+                   target=who["username"] if who else None, result_count=len(rows), **_ctx(request, c))
+    label = start if start == end else f"{start} to {end}"
+    tag = re.sub(r"[^A-Za-z0-9]+", "-", who["username"]).strip("-") if who else "All-QA"
+    filename = f"Quality Audit Sheet {label} {tag or 'auditor'}.xlsx"
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Audit-Count": str(len(rows))},
+    )
+
+
+# ------------------------------------------------------------------------- endpoints --
 @router.get("/auditors")
 async def auditors(request: Request, user: User = Depends(current_qa_admin),
                    c: Container = Depends(get_container)) -> dict:
@@ -61,13 +103,7 @@ async def summary(
     user: User = Depends(current_qa_admin), c: Container = Depends(get_container),
 ) -> dict:
     """Per-auditor performance for the audit dates [start, end] (both or neither: all dates)."""
-    period = parse_period(None, None, start, end)
-    _limit(c, user, request, "read", c.settings.rate_view_per_minute)
-    out = await run_in_threadpool(c.qa.admin_summary, period.date_from, period.date_to,
-                                   c.settings.qa_admin_codes)
-    c.audit.record("admin_view", user=user, detail=f"QA performance {_period_label(start, end)}: {out['total']} audit(s)",
-                   result_count=out["total"], **_ctx(request, c))
-    return out
+    return await summary_for(c, user, request, start, end)
 
 
 @router.get("/audits")
@@ -79,9 +115,7 @@ async def audits(
     user: User = Depends(current_qa_admin), c: Container = Depends(get_container),
 ) -> dict:
     """Every auditor's audits (or one auditor's: auditor_id), newest first."""
-    period = parse_period(None, None, start, end)
-    _limit(c, user, request, "read", c.settings.rate_view_per_minute)
-    return await run_in_threadpool(c.qa.admin_list, auditor_id, period.date_from, period.date_to, page, page_size)
+    return await audits_for(c, user, request, start, end, auditor_id, page, page_size)
 
 
 @router.get("/export")
@@ -94,19 +128,4 @@ async def export(
 ) -> Response:
     """The audits of one auditor, or of all auditors combined, as the QA team's .xlsx sheet (same layout as the
     auditors' own export; the "QA Name" column tells the auditors apart)."""
-    period = parse_period(None, None, start, end)
-    _limit(c, user, request, "export", 10)
-    who = await run_in_threadpool(_auditor, c, auditor_id)
-    rows = await run_in_threadpool(c.qa.admin_export_rows, auditor_id, period.date_from, period.date_to)
-    data = await run_in_threadpool(build_workbook, rows)
-    scope = f"{who['username']}" if who else "all auditors"
-    c.audit.record("admin_export", user=user, detail=f"export {start}..{end} ({scope}): {len(rows)} audit(s)",
-                   target=who["username"] if who else None, result_count=len(rows), **_ctx(request, c))
-    label = start if start == end else f"{start} to {end}"
-    tag = re.sub(r"[^A-Za-z0-9]+", "-", who["username"]).strip("-") if who else "All-QA"
-    filename = f"Quality Audit Sheet {label} {tag or 'auditor'}.xlsx"
-    return Response(
-        content=data,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Audit-Count": str(len(rows))},
-    )
+    return await export_for(c, user, request, start, end, auditor_id)

@@ -436,6 +436,30 @@ export interface PortalUser {
   is_active: boolean;
   last_login_at: string | null;
   last_logout_at: string | null;
+  /** how the account signs in: employee code + Customer360 password, or a local (Super Admin) password */
+  kind: "customer360" | "local";
+  locked: boolean;
+  locked_until: string | null;
+  created_at: string | null;
+  open_sessions: number;
+  /** current (Active) QA audits by this account */
+  audits: number;
+  qa_admin: boolean;
+  /** where the QA Admin panel comes from: the server settings (QA_ADMIN_EMPLOYEE_CODES) or a Super Admin */
+  qa_admin_source: "settings" | "portal" | null;
+}
+
+/** Super Admin → Add QA auditor: who an employee code is in Customer360 (read-only lookup). */
+export interface AuditorLookup {
+  employee_code: string;
+  /** ready: can be added · registered: already has a QA360 account · not_found · inactive (deactivated or
+   * deleted in Customer360) · not_qa (their Customer360 user type can't sign in to QA360) */
+  status: "ready" | "registered" | "not_found" | "inactive" | "not_qa";
+  name: string | null;
+  user_type: string | null;
+  account: PortalUser | null;
+  /** listed in QA_ADMIN_EMPLOYEE_CODES: always QA Admin */
+  settings_admin?: boolean;
 }
 
 export interface LoginHistoryResponse {

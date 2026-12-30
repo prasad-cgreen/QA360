@@ -156,7 +156,7 @@ def create_app(settings: Settings | None = None, datasource: DataSource | None =
     if settings.allowed_origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=True,
-            allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Content-Type", "X-Requested-With", "X-C360-Background"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type", "X-Requested-With", "X-C360-Background"],
         )
 
     @app.middleware("http")

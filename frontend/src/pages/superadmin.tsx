@@ -1,13 +1,15 @@
 import * as React from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertCircle, Eye, EyeOff, Loader2, LogIn, LogOut, ScrollText, ShieldCheck } from "lucide-react";
+import { Activity, AlertCircle, ClipboardList, Eye, EyeOff, Loader2, LogIn, LogOut, ScrollText, ShieldCheck, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/misc";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LoginHistoryFilters, LoginHistoryPanel, type Filters } from "@/components/audit-log/login-history";
+import { UsersPanel } from "@/components/superadmin/users-panel";
 import { ActivityLog } from "@/pages/audit";
+import { QADashboard } from "@/pages/qa-admin";
 import { StatusPanel } from "@/pages/status";
 import { SuperAdminAuthProvider, isPortalSessionEnded, useSuperAdminAuth } from "@/context/superadmin-auth";
 import { api, ApiError, friendlyMessage } from "@/lib/api";
@@ -206,7 +208,7 @@ function SuperAdminHome() {
           </span>
           <div className="min-w-0 leading-tight">
             <div className="truncate text-base font-semibold tracking-tight">Super Admin</div>
-            <div className="truncate text-[11px] text-white/70">QA360 · user activity monitoring</div>
+            <div className="truncate text-[11px] text-white/70">QA360 · accounts, audits and activity</div>
           </div>
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
             <span
@@ -245,12 +247,18 @@ function SuperAdminHome() {
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <TabsList className="h-auto w-auto max-w-full gap-1 rounded-2xl border bg-card p-1.5 shadow-sm">
+            <TabsList className="h-auto w-full max-w-full flex-wrap justify-start gap-1 rounded-2xl border bg-card p-1.5 shadow-sm lg:w-auto">
               <TabsTrigger value="logins" className={tab}>
                 <LogIn /> Login / logout history
               </TabsTrigger>
               <TabsTrigger value="activity" className={tab}>
                 <ScrollText /> Activity log
+              </TabsTrigger>
+              <TabsTrigger value="users" className={tab}>
+                <Users /> Users
+              </TabsTrigger>
+              <TabsTrigger value="qa" className={tab}>
+                <ClipboardList /> QA audits
               </TabsTrigger>
               <TabsTrigger value="status" className={tab}>
                 <Activity /> System status
@@ -258,7 +266,7 @@ function SuperAdminHome() {
             </TabsList>
             {activeTab === "logins" ? (
               <LoginHistoryFilters draft={loginDraft} setDraft={setLoginDraft} />
-            ) : (
+            ) : activeTab === "qa" ? null : (
               <p className="text-xs text-muted-foreground">
                 Times in IST · sessions end 8 h after sign-in
               </p>
@@ -269,6 +277,12 @@ function SuperAdminHome() {
           </TabsContent>
           <TabsContent value="activity" className="mt-5">
             <ActivityLog />
+          </TabsContent>
+          <TabsContent value="users" className="mt-5">
+            <UsersPanel />
+          </TabsContent>
+          <TabsContent value="qa" className="mt-5">
+            <QADashboard scope="superadmin" />
           </TabsContent>
           <TabsContent value="status" className="mt-5">
             <StatusPanel q={status} />

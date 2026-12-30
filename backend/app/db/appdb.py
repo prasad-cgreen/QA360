@@ -266,6 +266,15 @@ class QATLName(Base):
     removed_at: Mapped[datetime | None] = mapped_column(ISTDateTime(), nullable=True)
 
 
+class QAAdminGrant(Base):
+    """QA Admin panel access given from the Super Admin portal (on top of QA_ADMIN_EMPLOYEE_CODES in the settings).
+    One row per account (the c360_users username); taking it away deletes the row."""
+    __tablename__ = "c360_qa_admin_grants"
+    username: Mapped[str] = mapped_column(String(64), primary_key=True)
+    granted_by: Mapped[str] = mapped_column(String(64))
+    granted_at: Mapped[datetime] = mapped_column(ISTDateTime(), default=utcnow)
+
+
 class Meta(Base):
     """Settings of the app database itself, e.g. time_zone = IST once the stored times were converted."""
     __tablename__ = "c360_meta"
@@ -663,6 +672,12 @@ MYSQL_DDL = (
         PRIMARY KEY (audit_id, question_key),
         KEY ix_c360_qa_audit_answers_auditor_id (auditor_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: Y/N/NA answers and marks of each call-quality audit'""",
+    """CREATE TABLE IF NOT EXISTS c360_qa_admin_grants (
+        username VARCHAR(64) NOT NULL,
+        granted_by VARCHAR(64) NOT NULL,
+        granted_at DATETIME NOT NULL,
+        PRIMARY KEY (username)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='QA360 app: QA Admin panel access given in the Super Admin portal'""",
     """CREATE TABLE IF NOT EXISTS c360_qa_tl_names (
         id INT NOT NULL AUTO_INCREMENT,
         name VARCHAR(64) NOT NULL,

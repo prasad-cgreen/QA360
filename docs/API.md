@@ -272,3 +272,43 @@ included) gets `403 forbidden`, logged as `access_denied`. Read-only; only curre
 - `GET /api/admin/export?start=YYYY-MM-DD&end=YYYY-MM-DD[&auditor_id=]` → the same `.xlsx` as `GET /api/qa/export`
   (same builder, same layout; the "QA Name" column tells auditors apart), for one auditor or all auditors combined.
   ≤ 1 year. `X-Audit-Count` header. Logged as `admin_export`.
+
+## Super Admin portal (`/api/superadmin`, role `super_admin`, own cookie `c360_admin_session`)
+
+Sign-in `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`. A regular app session is never accepted here (401).
+Monitoring: `GET /login-history`, `GET /audit` (activity log), `GET /status`.
+
+**Accounts.** Every change is recorded in the activity log (`user_status`, `user_role`, `user_unlock`, `user_password`,
+`user_create`; detail ends with "(Super Admin portal)").
+- `GET /users` → `{users: [{id, username, display_name, role, is_active, kind: "customer360"|"local", locked,
+  locked_until, created_at, last_login_at, last_logout_at, open_sessions, audits, qa_admin, qa_admin_source:
+  "settings"|"portal"|null}]}`. No password data.
+- `PATCH /users/{id}` body `{is_active}` **or** `{qa_admin}` (exactly one).
+  - Deactivating ends the account's sessions at once. A deactivated Customer360 account can't sign in, even with
+    the right password: `403 account_disabled`, said only after the password is verified.
+  - Refused: your own account (`cannot_deactivate_self`) and the last active Super Admin (`last_super_admin`).
+  - `qa_admin` applies to QA accounts only (`not_a_qa_account`). Granting stores a row in `c360_qa_admin_grants`
+    and takes effect without a new sign-in.
+  - A QA Admin from `QA_ADMIN_EMPLOYEE_CODES` can't be removed here: `409 set_in_settings`.
+- `POST /users/{id}/unlock` clears the failed sign-ins and the lock.
+- `POST /users/{id}/password` body `{password}`: Super Admin (local) accounts only; the account's sessions end.
+  Customer360 accounts are refused: `400 customer360_account`.
+- `GET /users/lookup?code=CNTR0235` → `{employee_code, status, name, user_type, account, settings_admin}`: who an
+  employee code is in Customer360 (read-only; no password or PII columns). `status`: `ready` (can be added),
+  `registered` (already has a QA360 account, in `account`), `not_found`, `inactive` (deactivated or deleted in
+  Customer360), `not_qa` (user type not in `EXTERNAL_AUTH_USER_TYPES`). Errors: `invalid_code`, `customer360_off`
+  (no Customer360 connection), `503` when the business DB is unreachable.
+- `POST /users/auditors` body `{employee_code, role: "qa_auditor"|"qa_admin"}` → `201`: adds a new QA auditor before
+  their first sign-in. They sign in with their employee code and Customer360 password; QA360 stores no password and
+  writes nothing to Customer360. `qa_admin` also stores a row in `c360_qa_admin_grants`. Errors: `404 c360_not_found`,
+  `c360_inactive`, `c360_not_qa`, `409 already_registered`, `invalid_role`. Logged as `user_create`.
+- `POST /users` body `{username, display_name, password}` → `201`: a new Super Admin account.
+  - Username: 3–64 characters, lower-case letters, digits, `.`, `_` or `-`.
+  - Password: 12+ characters, at least 3 character classes.
+  - Errors: `invalid_username`, `weak_password`, `409 username_taken`.
+  - QA auditors are never created here; they come from Customer360.
+
+**QA audits (read-only).** `GET /qa/summary`, `GET /qa/audits`, `GET /qa/export` have the same parameters and
+responses as `/api/admin/summary|audits|export` (same functions, same `.xlsx`). Logged as `admin_view` /
+`admin_export` with "(Super Admin portal)".
+
