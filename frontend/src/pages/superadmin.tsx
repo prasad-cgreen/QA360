@@ -196,13 +196,13 @@ function SuperAdminHome() {
   const s = status.data;
   const live = s?.status === "ok";
   const tab =
-    "gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-[oklch(0.47_0.2_290)] data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=active]:hover:text-white";
+    "gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-[oklch(0.47_0.2_290)] data-[state=active]:text-white data-[state=active]:shadow-sm data-[state=active]:hover:text-white";
 
   return (
     <div className="min-h-dvh bg-muted/40">
       {/* ------------------------------------------------------------ top bar -- */}
       <header className="sticky top-0 z-20 bg-gradient-to-r from-[oklch(0.24_0.08_275)] via-[oklch(0.3_0.12_285)] to-[oklch(0.36_0.13_300)] text-white shadow-lg">
-        <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-[88rem] items-center gap-3 px-4 py-3 sm:px-6">
           <span className="flex size-10 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25 backdrop-blur">
             <ShieldCheck className="size-5" />
           </span>
@@ -244,10 +244,13 @@ function SuperAdminHome() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[88rem] space-y-5 px-4 py-6 sm:px-6">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <TabsList className="h-auto w-full max-w-full flex-wrap justify-start gap-1 rounded-2xl border bg-card p-1.5 shadow-sm lg:w-auto">
+          {/* ONE line, always: the tabs and (on Login / logout history) All Users, dates and Reset sit side by side and
+              never wrap to a second row. Sized to fit from a 1366 px screen up; on a narrower window the line scrolls
+              sideways instead of breaking. Keep it this way when adding tabs or filters. */}
+          <div className="-my-1 flex flex-nowrap items-center justify-between gap-2 overflow-x-auto py-1 [scrollbar-width:thin]">
+            <TabsList className="h-auto w-auto shrink-0 justify-start gap-1 rounded-2xl border bg-card p-1.5 shadow-sm">
               <TabsTrigger value="logins" className={tab}>
                 <LogIn /> Login / logout history
               </TabsTrigger>
@@ -267,7 +270,7 @@ function SuperAdminHome() {
             {activeTab === "logins" ? (
               <LoginHistoryFilters draft={loginDraft} setDraft={setLoginDraft} />
             ) : activeTab === "qa" ? null : (
-              <p className="text-xs text-muted-foreground">
+              <p className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
                 Times in IST · sessions end 8 h after sign-in
               </p>
             )}

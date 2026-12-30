@@ -196,8 +196,8 @@ function UserSelect({
       <DropdownMenuTrigger
         disabled={loading}
         aria-label="Filter by user"
-        title="Filter by user"
-        className="flex h-11 w-[13.5rem] items-center gap-2 rounded-md pl-3 pr-2 text-left text-sm font-medium outline-none focus-visible:outline-none disabled:opacity-50"
+        title={value ? display : "Filter by user"}
+        className="flex h-11 w-[9rem] items-center gap-2 rounded-md pl-3 pr-2 text-left text-sm font-medium outline-none focus-visible:outline-none disabled:opacity-50"
       >
         <Users className="size-4 shrink-0 text-muted-foreground" />
         <span className="flex-1 truncate">{display}</span>
@@ -222,7 +222,9 @@ function UserSelect({
   );
 }
 
-/** Compact filter toolbar — meant to sit on the right of the tabs lane. */
+/** Compact filter toolbar on the right of the Super Admin tabs, on the SAME line as the tabs (never a second row).
+ * Its widths are sized so tabs + this toolbar fit one line from a 1366 px screen up; keep them in step with the
+ * tab padding in pages/superadmin.tsx if either changes. */
 export function LoginHistoryFilters({
   draft,
   setDraft,
@@ -236,7 +238,7 @@ export function LoginHistoryFilters({
   const ACCENT = "oklch(0.47 0.2 290)";
   const field = "h-11 border-0 bg-transparent font-medium shadow-none focus-visible:outline-none";
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <div className="flex shrink-0 flex-nowrap items-center gap-3">
       <div className="flex items-center gap-1 rounded-2xl border bg-card px-2 py-1 shadow-sm">
         {/* user */}
         <UserSelect
@@ -248,7 +250,7 @@ export function LoginHistoryFilters({
         <span className="mx-1 h-7 w-px bg-border" aria-hidden />
         {/* from */}
         <div className="relative">
-          <CalendarDays className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="date"
             aria-label="From (IST)"
@@ -256,13 +258,13 @@ export function LoginHistoryFilters({
             value={draft.start ?? ""}
             max={draft.end || undefined}
             onChange={(e) => setDraft((d) => ({ ...d, start: e.target.value || undefined }))}
-            className={cn(field, "w-[10rem] pl-9")}
+            className={cn(field, "w-[9.625rem] pl-8 pr-1.5")}
           />
         </div>
         <span className="px-1 text-muted-foreground">–</span>
         {/* to */}
         <div className="relative">
-          <CalendarDays className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="date"
             aria-label="To (IST)"
@@ -270,7 +272,7 @@ export function LoginHistoryFilters({
             value={draft.end ?? ""}
             min={draft.start || undefined}
             onChange={(e) => setDraft((d) => ({ ...d, end: e.target.value || undefined }))}
-            className={cn(field, "w-[10rem] pl-9")}
+            className={cn(field, "w-[9.625rem] pl-8 pr-1.5")}
             aria-invalid={badRange || undefined}
           />
         </div>
@@ -278,7 +280,7 @@ export function LoginHistoryFilters({
       <Button
         type="button"
         variant="outline"
-        className="h-[3.25rem] rounded-2xl px-5 font-semibold"
+        className="h-[3.25rem] rounded-2xl px-3 font-semibold"
         style={{ borderColor: ACCENT, color: ACCENT }}
         onClick={() => setDraft({})}
         disabled={!filtered}
