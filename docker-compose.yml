@@ -1,8 +1,8 @@
-# QA360: production-style stack (nginx + API).
+# QA360: production-style stack (nginx + API) behind HAProxy, which terminates TLS.
 #   1. cp .env.example .env   and fill it in (APP_ENV=production, SESSION_COOKIE_SECURE=true,
 #      TRUSTED_PROXY_COUNT=1, SSH_PRIVATE_KEY_PATH=/run/secrets/ssh_key,
 #      SSH_KNOWN_HOSTS_PATH=/run/secrets/known_hosts)
-#   2. put the SSH key + known_hosts in ./secrets/ (chmod 600), TLS cert/key in ./nginx/certs/
+#   2. put the SSH key + known_hosts in ./secrets/ (chmod 600)
 #   3. docker compose up -d --build
 #   4. docker compose exec api python -m app.cli create-user admin --role admin --name "Admin"
 services:
@@ -32,12 +32,10 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "443:443"
-      - "80:80"
+      - "3005:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/c360.conf:ro
       - ./nginx/proxy_params.conf:/etc/nginx/proxy_params.conf:ro
-      - ./nginx/certs:/etc/nginx/certs:ro
     restart: unless-stopped
     networks: [internal]
 
